@@ -289,6 +289,147 @@ async function generateProject() {
     }
 }
 
+/* =========================================
+   AI PROJECT EDITING
+========================================= */
+
+async function editProject() {
+
+    const prompt = promptInput.value.trim();
+
+    if (prompt.length < 3) {
+        showToast("Describe what you want to change.", "error");
+        promptInput.focus();
+        return;
+    }
+
+    if (!Object.keys(project.files).length) {
+        showToast("Create or open a project before editing.", "error");
+        return;
+    }
+
+    if (isGenerating) return;
+
+    // Preserve any unsaved changes in the active editor.
+    if (activeFile && codeEditor) {
+        project.files[activeFile] = codeEditor.value;
+    }
+
+    isGenerating = true;
+    generateButton.disabled = true;
+    generateButton.textContent = "Editing...";
+
+    setAgentStatus("Editing application");
+    setStatus("NEXORA is updating your project...");
+
+    removeWelcomeScreen();
+    addChatMessage(prompt, "user");
+
+    const typing = addChatMessage(
+        "NEXORA is reviewing your existing files and making the requested changes...",
+        "assistant"
+    );
+
+    try {
+
+        const files = Object.entries(project.files).map(
+            ([path, content]) => ({ path, content })
+        );
+
+        const response = await fetch(API.edit, {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/json"
+            },
+            body: JSON.stringify({
+                prompt,
+                files
+            })
+        });
+
+        const data = await response.json();
+
+        if (!response.ok) {
+            throw new Error(data.detail || "AI editing failed.");
+        }
+
+        if (
+            !data.success ||
+            !Array.isArray(data.updated_files) ||
+            !data.updated_files.length
+        ) {
+            throw new Error("NEXORA returned no updated files.");
+        }
+
+        let updatedCount = 0;
+
+        data.updated_files.forEach(file => {
+
+            if (
+                file &&
+                typeof file.path === "string" &&
+                typeof file.content === "string"
+            ) {
+                // Merge changes without deleting untouched files.
+                project.files[file.path] = file.content;
+                updatedCount++;
+            }
+
+        });
+
+        if (!updatedCount) {
+            throw new Error("No valid updated files were returned.");
+        }
+
+        typing.remove();
+
+        renderFileTree();
+
+        if (activeFile && project.files[activeFile] !== undefined) {
+            codeEditor.value = project.files[activeFile];
+        }
+
+        renderPreview();
+        saveStorage();
+
+        addChatMessage(
+            (data.summary || "Your application has been updated.") +
+            "\n\nUpdated " + updatedCount + " file(s).",
+            "assistant"
+        );
+
+        showToast("Application updated successfully!");
+
+        setStatus("Editing complete · " + updatedCount + " files updated");
+        setAgentStatus("AI ready");
+
+        promptInput.value = "";
+
+    } catch (error) {
+
+        console.error("NEXORA editing error:", error);
+
+        typing.remove();
+
+        addChatMessage(
+            "I couldn't edit your application: " + error.message,
+            "error"
+        );
+
+        showToast(error.message, "error");
+        setStatus("Editing failed");
+        setAgentStatus("Edit failed");
+
+    } finally {
+
+        isGenerating = false;
+        generateButton.disabled = false;
+
+        updateBuildButton();
+
+    }
+}
+
 
 /* =========================================
    FILE EXPLORER
