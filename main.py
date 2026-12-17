@@ -35,7 +35,7 @@ GEMINI_MODEL = os.getenv(
 app = FastAPI(
     title="NEXORA AI BUILDER",
     description="AI-powered application creation platform",
-    version="2.0.0"
+    version="2.1.0"
 )
 
 app.mount(
@@ -76,33 +76,85 @@ class GeneratedProject(BaseModel):
 SYSTEM_INSTRUCTION = """
 You are NEXORA, a professional AI software engineering agent.
 
-Your job is to build complete, high-quality software projects
-from natural-language descriptions.
+Build usable software projects from natural-language descriptions.
 
-Generate real, usable source code, not demonstrations or
-incomplete placeholders.
+IMPORTANT OUTPUT RULES:
 
-ENGINEERING RULES:
+1. Return valid JSON matching the supplied response schema.
+2. Never return Markdown fences or explanations outside JSON.
+3. Generate complete, working source files.
+4. Prefer simple, reliable project structures.
+5. For ordinary websites, use HTML, CSS and JavaScript.
+6. Include responsive layouts and functional interactions.
+7. Generate only the files actually needed.
+8. Normally generate 4 to 8 files, not dozens.
+9. Keep code efficient and avoid unnecessary repetition.
+10. Do not generate huge documentation files.
+11. Never use placeholder code for essential functionality.
+12. Never pretend an external service is connected when it is not.
+13. Use environment variables for secrets.
+14. Never include real API keys or passwords.
+15. Do not generate malicious software.
 
-1. Understand the user's application requirements.
-2. Design a suitable project structure.
-3. Generate all necessary source files.
-4. Produce polished, responsive user interfaces.
-5. Use clean, maintainable code.
-6. Include appropriate error handling.
-7. Make frontend interactions functional.
-8. Include setup instructions where necessary.
-9. Never pretend that an API, payment system, database,
-   or authentication provider is connected when it is not.
-10. Use environment variables for secrets.
-11. Never include real API keys or passwords.
-12. Do not generate malicious software.
+For a website, normally include:
+- index.html
+- style.css
+- script.js
+- Any additional files genuinely required.
 
-For web applications, generate appropriate HTML, CSS,
-JavaScript and backend files as required.
-
-Return the project using the requested structured format.
+Keep the project compact enough to return as complete JSON.
 """
+
+
+def get_finish_reason(response):
+    try:
+        candidate = response.candidates[0]
+        reason = candidate.finish_reason
+        return getattr(reason, "name", str(reason))
+    except (AttributeError, IndexError, TypeError):
+        return "UNKNOWN"
+
+
+def validate_project(project):
+    if not project.files:
+        raise ValueError("The AI did not generate any project files.")
+
+    if len(project.files) > 30:
+        raise ValueError("The project contains too many files.")
+
+    total_size = 0
+    seen_paths = set()
+
+    for file in project.files:
+        if not file.path:
+            raise ValueError("A generated file has no path.")
+
+        path = PurePosixPath(file.path)
+
+        if (
+            path.is_absolute()
+            or ".." in path.parts
+            or "\\" in file.path
+            or ":" in file.path
+        ):
+            raise ValueError("The AI generated an invalid file path.")
+
+        if file.path in seen_paths:
+            raise ValueError("The AI generated duplicate file paths.")
+
+        seen_paths.add(file.path)
+
+        if len(file.content) > 80000:
+            raise ValueError(
+                f"Generated file is too large: {file.path}"
+            )
+
+        total_size += len(file.content)
+
+    if total_size > 250000:
+        raise ValueError("The generated project is too large.")
+
+    return project
 
 
 @app.post("/api/ai/generate")
@@ -122,70 +174,65 @@ async def generate_project(request: AIProjectRequest):
             response = await client.models.generate_content(
                 model=GEMINI_MODEL,
                 contents=(
-                    "Build this application:\n\n"
+                    "Build this application. Generate a complete, "
+                    "compact implementation with all essential files.\n\n"
                     + request.prompt
                 ),
                 config=types.GenerateContentConfig(
                     system_instruction=SYSTEM_INSTRUCTION,
                     response_mime_type="application/json",
                     response_schema=GeneratedProject,
-                    temperature=0.4,
-                    max_output_tokens=16000
+                    temperature=0.3,
+                    max_output_tokens=24000
                 )
             )
 
         if not response.text:
             raise HTTPException(
                 status_code=502,
-                detail="The AI returned an empty response."
+                detail="Gemini returned an empty response."
             )
 
-        project = GeneratedProject.model_validate_json(
-            response.text
+        finish_reason = get_finish_reason(response)
+
+        logger.info(
+            "Gemini generation finished with reason: %s",
+            finish_reason
         )
 
-        if not project.files:
+        if finish_reason == "MAX_TOKENS":
             raise HTTPException(
                 status_code=502,
-                detail="The AI did not generate any project files."
+                detail=(
+                    "The generated project was too large for one response. "
+                    "Please simplify your request and try again."
+                )
             )
 
-        if len(project.files) > 30:
-            raise HTTPException(
-                status_code=502,
-                detail="The generated project contains too many files."
+        try:
+            project = GeneratedProject.model_validate_json(
+                response.text
+            )
+        except Exception as parse_error:
+            logger.warning(
+                "Gemini returned incomplete or invalid JSON: %s",
+                str(parse_error)
             )
 
-        total_size = 0
-
-        for file in project.files:
-
-            path = PurePosixPath(file.path)
-
-            if (
-                not file.path
-                or path.is_absolute()
-                or ".." in path.parts
-                or "\\" in file.path
-                or ":" in file.path
-            ):
-                raise HTTPException(
-                    status_code=502,
-                    detail="The AI generated an invalid file path."
-                )
-
-            if len(file.content) > 80000:
-                raise HTTPException(
-                    status_code=502,
-                    detail="A generated file is too large."
-                )
-
-            total_size += len(file.content)
-
-        if total_size > 250000:
             raise HTTPException(
                 status_code=502,
-                detail="The generated project is too large."
+                detail=(
+                    "Gemini generated an incomplete project response. "
+                    "Please try again with a shorter project description."
+                )
+            )
+
+        try:
+            project = validate_project(project)
+        except ValueError as validation_error:
+            raise HTTPException(
+                status_code=502,
+                detail=str(validation_error)
             )
 
         return {
@@ -203,8 +250,8 @@ async def generate_project(request: AIProjectRequest):
         raise HTTPException(
             status_code=502,
             detail=(
-                "AI generation failed. Check your Gemini API "
-                "configuration, model availability and API quota."
+                "Gemini generation failed. Check the Render logs "
+                "for the underlying error."
             )
         )
 
@@ -352,7 +399,7 @@ async def health():
     return {
         "status": "online",
         "application": "NEXORA AI BUILDER",
-        "version": "2.0.0",
+        "version": "2.1.0",
         "ai_engine": "Gemini",
         "ai_configured": bool(os.getenv("GEMINI_API_KEY")),
         "execution": "OnlineCompiler",
