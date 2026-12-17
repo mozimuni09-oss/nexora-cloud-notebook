@@ -490,14 +490,6 @@ def normalize_pages_url(value, fallback_name):
 
     """
     Normalize Cloudflare Pages URLs.
-
-    Accepts:
-    - project-name
-    - project-name.pages.dev
-    - https://project-name.pages.dev
-    - URLs with accidentally repeated .pages.dev suffixes
-
-    Returns one HTTPS Pages URL.
     """
 
     if not value:
@@ -791,7 +783,7 @@ async def generate_project(request: AIProjectRequest):
                     response_mime_type="application/json",
                     response_schema=GeneratedProject,
                     temperature=0.3,
-                    max_output_tokens=60000
+                    max_output_tokens=10000
                 )
             )
 
@@ -1480,4 +1472,3 @@ async def info():
             "Automatic Cloudflare Pages URL normalization"
         ]
     }
-
