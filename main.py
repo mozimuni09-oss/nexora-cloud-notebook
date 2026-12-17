@@ -5,10 +5,16 @@ import json
 import logging
 import base64
 import binascii
+import hashlib
+import re
+import mimetypes
+import time
+
 from pathlib import Path, PurePosixPath
 
 import httpx
-from fastapi import FastAPI, HTTPException
+
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -35,6 +41,10 @@ ONLINECOMPILER_URL = (
     "https://api.onlinecompiler.io/api/run-code-sync/"
 )
 
+CLOUDFLARE_API_BASE = (
+    "https://api.cloudflare.com/client/v4"
+)
+
 GEMINI_MODEL = os.getenv(
     "GEMINI_MODEL",
     "gemini-3.8-flash"
@@ -46,6 +56,8 @@ GEMINI_FALLBACK_MODEL = os.getenv(
 )
 
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
+MAX_PUBLISH_FILES = 30
+MAX_PUBLISH_SIZE = 250000
 
 ALLOWED_IMAGE_TYPES = {
     "image/png",
@@ -53,10 +65,15 @@ ALLOWED_IMAGE_TYPES = {
     "image/webp"
 }
 
+# Basic publishing rate limit.
+# Authentication should be added before opening publishing
+# to a large public user base.
+publish_requests = {}
+
 app = FastAPI(
     title="NEXORA AI BUILDER",
     description="AI-powered application creation platform",
-    version="3.1.0"
+    version="3.2.0"
 )
 
 app.mount(
@@ -109,6 +126,20 @@ class AIEditRequest(BaseModel):
 class AIEditResult(BaseModel):
     summary: str
     files: list[ProjectFile]
+
+
+class PublishRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+
+    project_id: str | None = Field(
+        default=None,
+        max_length=120
+    )
+
+    files: list[ProjectFile] = Field(
+        min_length=1,
+        max_length=30
+    )
 
 
 # ==========================================
@@ -313,7 +344,7 @@ def validate_files(files):
     if not files:
         raise ValueError("No project files were returned.")
 
-    if len(files) > 30:
+    if len(files) > MAX_PUBLISH_FILES:
         raise ValueError("The project contains too many files.")
 
     seen_paths = set()
@@ -352,9 +383,9 @@ def validate_files(files):
                 f"Generated file is too large: {file.path}"
             )
 
-        total_size += len(file.content)
+        total_size += len(file.content.encode("utf-8"))
 
-    if total_size > 250000:
+    if total_size > MAX_PUBLISH_SIZE:
 
         raise ValueError(
             "The project is too large."
@@ -402,6 +433,265 @@ def decode_reference_image(request):
         data=image_data,
         mime_type=mime_type
     )
+
+
+# ==========================================
+# CLOUDFLARE PUBLISHING HELPERS
+# ==========================================
+
+def get_cloudflare_credentials():
+
+    token = os.getenv("CLOUDFLARE_API_TOKEN")
+    account_id = os.getenv("CLOUDFLARE_ACCOUNT_ID")
+
+    if not token or not account_id:
+
+        raise HTTPException(
+            status_code=500,
+            detail=(
+                "Cloudflare publishing is not configured. "
+                "Check CLOUDFLARE_API_TOKEN and "
+                "CLOUDFLARE_ACCOUNT_ID in Render."
+            )
+        )
+
+    return token, account_id
+
+
+def cloudflare_error_message(data):
+
+    errors = data.get("errors", [])
+
+    if errors:
+
+        messages = [
+            str(item.get("message", "Unknown Cloudflare error"))
+            for item in errors
+        ]
+
+        return "; ".join(messages)[:1000]
+
+    return "Cloudflare returned an unsuccessful response."
+
+
+def make_pages_project_name(name, project_id=None):
+
+    clean_name = re.sub(
+        r"[^a-z0-9-]+",
+        "-",
+        name.lower()
+    ).strip("-")
+
+    if not clean_name:
+        clean_name = "application"
+
+    identity = project_id or name
+
+    identity_hash = hashlib.sha256(
+        identity.encode("utf-8")
+    ).hexdigest()[:8]
+
+    return (
+        f"nexora-{clean_name[:35]}-{identity_hash}"
+    )[:58].rstrip("-")
+
+
+def get_asset_hash(file_path, content):
+
+    extension = PurePosixPath(file_path).suffix.lower().lstrip(".")
+
+    encoded_content = base64.b64encode(content)
+
+    # A 32-character lowercase hexadecimal content key.
+    # Cloudflare accepts this format for Pages manifests.
+    hash_input = encoded_content + extension.encode("utf-8")
+
+    return hashlib.blake2s(
+        hash_input,
+        digest_size=16
+    ).hexdigest()
+
+
+def get_content_type(file_path):
+
+    content_type, _ = mimetypes.guess_type(file_path)
+
+    return content_type or "application/octet-stream"
+
+
+async def cloudflare_json_request(
+    client,
+    method,
+    url,
+    headers,
+    **kwargs
+):
+
+    try:
+
+        response = await client.request(
+            method,
+            url,
+            headers=headers,
+            **kwargs
+        )
+
+    except httpx.TimeoutException:
+
+        raise HTTPException(
+            status_code=504,
+            detail="Cloudflare request timed out. Please try again."
+        )
+
+    except httpx.RequestError:
+
+        raise HTTPException(
+            status_code=502,
+            detail="Could not connect to Cloudflare."
+        )
+
+    try:
+        data = response.json()
+
+    except ValueError:
+
+        raise HTTPException(
+            status_code=502,
+            detail="Cloudflare returned an invalid response."
+        )
+
+    if response.status_code >= 400 or not data.get("success"):
+
+        logger.error(
+            "Cloudflare API error: status=%s response=%s",
+            response.status_code,
+            json.dumps(data)[:2000]
+        )
+
+        raise HTTPException(
+            status_code=502,
+            detail=cloudflare_error_message(data)
+        )
+
+    return data
+
+
+async def get_or_create_pages_project(
+    client,
+    account_id,
+    project_name,
+    api_headers
+):
+
+    project_url = (
+        f"{CLOUDFLARE_API_BASE}/accounts/"
+        f"{account_id}/pages/projects/{project_name}"
+    )
+
+    try:
+
+        response = await client.get(
+            project_url,
+            headers=api_headers
+        )
+
+    except httpx.TimeoutException:
+
+        raise HTTPException(
+            status_code=504,
+            detail="Cloudflare project lookup timed out."
+        )
+
+    except httpx.RequestError:
+
+        raise HTTPException(
+            status_code=502,
+            detail="Could not connect to Cloudflare."
+        )
+
+    if response.status_code == 200:
+
+        try:
+            data = response.json()
+
+        except ValueError:
+
+            raise HTTPException(
+                status_code=502,
+                detail="Cloudflare returned invalid project data."
+            )
+
+        if not data.get("success"):
+
+            raise HTTPException(
+                status_code=502,
+                detail=cloudflare_error_message(data)
+            )
+
+        return data.get("result", {})
+
+    if response.status_code != 404:
+
+        try:
+            data = response.json()
+        except ValueError:
+            data = {}
+
+        raise HTTPException(
+            status_code=502,
+            detail=cloudflare_error_message(data)
+        )
+
+    create_url = (
+        f"{CLOUDFLARE_API_BASE}/accounts/"
+        f"{account_id}/pages/projects"
+    )
+
+    create_data = await cloudflare_json_request(
+        client,
+        "POST",
+        create_url,
+        api_headers,
+        json={
+            "name": project_name,
+            "production_branch": "main"
+        }
+    )
+
+    return create_data.get("result", {})
+
+
+def check_publish_rate_limit(request):
+
+    client_host = (
+        request.client.host
+        if request.client
+        else "unknown"
+    )
+
+    now = time.time()
+
+    previous = publish_requests.get(client_host, [])
+
+    previous = [
+        timestamp
+        for timestamp in previous
+        if now - timestamp < 3600
+    ]
+
+    if len(previous) >= 5:
+
+        raise HTTPException(
+            status_code=429,
+            detail=(
+                "Publishing limit reached. "
+                "Please try again later."
+            )
+        )
+
+    previous.append(now)
+
+    publish_requests[client_host] = previous
 
 
 # ==========================================
@@ -463,7 +753,10 @@ async def generate_project(request: AIProjectRequest):
 
             raise HTTPException(
                 status_code=502,
-                detail="The generated project was too large. Simplify the request."
+                detail=(
+                    "The generated project was too large. "
+                    "Simplify the request."
+                )
             )
 
         try:
@@ -483,7 +776,10 @@ async def generate_project(request: AIProjectRequest):
 
             raise HTTPException(
                 status_code=502,
-                detail="Gemini returned an incomplete or invalid project. Please try again."
+                detail=(
+                    "Gemini returned an incomplete or invalid "
+                    "project. Please try again."
+                )
             )
 
         return {
@@ -583,7 +879,10 @@ Return only files that actually need changes.
 
             raise HTTPException(
                 status_code=502,
-                detail="The AI returned an incomplete edit. Please try again."
+                detail=(
+                    "The AI returned an incomplete edit. "
+                    "Please try again."
+                )
             )
 
         return {
@@ -609,6 +908,308 @@ Return only files that actually need changes.
             detail=(
                 "AI editing failed after retrying "
                 "the available models. Check Render logs."
+            )
+        )
+
+
+# ==========================================
+# CLOUDFLARE PAGES PUBLISHING
+# ==========================================
+
+@app.post("/api/publish")
+async def publish_project(
+    request: PublishRequest,
+    http_request: Request
+):
+
+    check_publish_rate_limit(http_request)
+
+    try:
+
+        validate_files(request.files)
+
+    except ValueError as error:
+
+        raise HTTPException(
+            status_code=400,
+            detail=str(error)
+        )
+
+    # Cloudflare Pages needs a root index.html.
+    if not any(
+        file.path == "index.html"
+        for file in request.files
+    ):
+
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "Your application needs a root index.html "
+                "file before it can be published."
+            )
+        )
+
+    token, account_id = get_cloudflare_credentials()
+
+    project_name = make_pages_project_name(
+        request.name,
+        request.project_id
+    )
+
+    api_headers = {
+        "Authorization": f"Bearer {token}"
+    }
+
+    try:
+
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(90.0)
+        ) as client:
+
+            # ----------------------------------
+            # 1. CREATE OR FIND CLOUDFLARE PROJECT
+            # ----------------------------------
+
+            project_result = await get_or_create_pages_project(
+                client=client,
+                account_id=account_id,
+                project_name=project_name,
+                api_headers=api_headers
+            )
+
+            # ----------------------------------
+            # 2. REQUEST SHORT-LIVED UPLOAD TOKEN
+            # ----------------------------------
+
+            upload_token_url = (
+                f"{CLOUDFLARE_API_BASE}/accounts/"
+                f"{account_id}/pages/projects/"
+                f"{project_name}/upload-token"
+            )
+
+            token_data = await cloudflare_json_request(
+                client,
+                "GET",
+                upload_token_url,
+                api_headers
+            )
+
+            upload_jwt = (
+                token_data.get("result", {}).get("jwt")
+            )
+
+            if not upload_jwt:
+
+                raise HTTPException(
+                    status_code=502,
+                    detail=(
+                        "Cloudflare did not provide "
+                        "an asset upload token."
+                    )
+                )
+
+            upload_headers = {
+                "Authorization": f"Bearer {upload_jwt}",
+                "Content-Type": "application/json"
+            }
+
+            # ----------------------------------
+            # 3. PREPARE ASSETS AND MANIFEST
+            # ----------------------------------
+
+            manifest = {}
+            assets = []
+            deployment_files = []
+
+            special_files = {
+                "_headers",
+                "_redirects",
+                "_routes.json",
+                "_worker.js",
+                "_worker.bundle"
+            }
+
+            for file in request.files:
+
+                file_path = file.path
+                content = file.content.encode("utf-8")
+
+                # Cloudflare expects these configuration
+                # files as multipart file parts.
+                if file_path in special_files:
+
+                    deployment_files.append((
+                        file_path,
+                        (
+                            file_path,
+                            content,
+                            get_content_type(file_path)
+                        )
+                    ))
+
+                    continue
+
+                asset_hash = get_asset_hash(
+                    file_path,
+                    content
+                )
+
+                manifest["/" + file_path] = asset_hash
+
+                assets.append({
+                    "base64": True,
+                    "key": asset_hash,
+                    "metadata": {
+                        "contentType": get_content_type(file_path)
+                    },
+                    "value": base64.b64encode(
+                        content
+                    ).decode("ascii")
+                })
+
+            if not manifest:
+
+                raise HTTPException(
+                    status_code=400,
+                    detail="No publishable application assets were found."
+                )
+
+            # ----------------------------------
+            # 4. UPLOAD ASSETS
+            # ----------------------------------
+
+            upload_assets_url = (
+                f"{CLOUDFLARE_API_BASE}/pages/assets/upload"
+            )
+
+            upload_result = await cloudflare_json_request(
+                client,
+                "POST",
+                upload_assets_url,
+                upload_headers,
+                json=assets
+            )
+
+            upload_counts = upload_result.get("result") or {}
+
+            unsuccessful = upload_counts.get(
+                "unsuccessful_keys",
+                []
+            )
+
+            if unsuccessful:
+
+                logger.error(
+                    "Cloudflare asset upload failures: %s",
+                    unsuccessful
+                )
+
+                raise HTTPException(
+                    status_code=502,
+                    detail=(
+                        "Cloudflare could not upload all "
+                        "application assets."
+                    )
+                )
+
+            # ----------------------------------
+            # 5. CREATE PRODUCTION DEPLOYMENT
+            # ----------------------------------
+
+            deployment_url = (
+                f"{CLOUDFLARE_API_BASE}/accounts/"
+                f"{account_id}/pages/projects/"
+                f"{project_name}/deployments"
+            )
+
+            form_data = {
+                "manifest": json.dumps(
+                    manifest,
+                    separators=(",", ":")
+                ),
+                "branch": "main",
+                "commit_message": (
+                    "Published with NEXORA AI BUILDER"
+                )
+            }
+
+            multipart_files = [
+                item[1]
+                for item in deployment_files
+            ]
+
+            deployment_result = await cloudflare_json_request(
+                client,
+                "POST",
+                deployment_url,
+                api_headers,
+                data=form_data,
+                files=(
+                    multipart_files
+                    if multipart_files
+                    else None
+                )
+            )
+
+            deployment = deployment_result.get(
+                "result",
+                {}
+            )
+
+            deployment_status = deployment.get(
+                "latest_stage",
+                {}
+            ).get("status")
+
+            deployment_live_url = deployment.get("url")
+
+            project_subdomain = project_result.get(
+                "subdomain"
+            )
+
+            public_url = (
+                f"https://{project_subdomain}.pages.dev"
+                if project_subdomain
+                else deployment_live_url
+            )
+
+            if not public_url:
+
+                public_url = (
+                    f"https://{project_name}.pages.dev"
+                )
+
+            logger.info(
+                "Cloudflare deployment created: project=%s url=%s",
+                project_name,
+                deployment_live_url
+            )
+
+            return {
+                "success": True,
+                "message": "Your application was submitted to Cloudflare Pages.",
+                "project_name": project_name,
+                "deployment_id": deployment.get("id"),
+                "deployment_status": deployment_status,
+                "url": public_url,
+                "deployment_url": deployment_live_url,
+                "provider": "Cloudflare Pages"
+            }
+
+    except HTTPException:
+        raise
+
+    except Exception:
+
+        logger.exception(
+            "Cloudflare publishing failed"
+        )
+
+        raise HTTPException(
+            status_code=502,
+            detail=(
+                "Publishing failed. Check the Render logs "
+                "for the Cloudflare error."
             )
         )
 
@@ -669,7 +1270,10 @@ async def run_code(request: CodeRequest):
 
             raise HTTPException(
                 status_code=502,
-                detail=f"OnlineCompiler returned HTTP {response.status_code}."
+                detail=(
+                    f"OnlineCompiler returned HTTP "
+                    f"{response.status_code}."
+                )
             )
 
         result = response.json()
@@ -768,7 +1372,7 @@ async def health():
     return {
         "status": "online",
         "application": "NEXORA AI BUILDER",
-        "version": "3.1.0",
+        "version": "3.2.0",
         "ai_engine": "Gemini",
         "ai_configured": bool(
             os.getenv("GEMINI_API_KEY")
@@ -780,6 +1384,11 @@ async def health():
         "execution": "OnlineCompiler",
         "execution_configured": bool(
             os.getenv("ONLINECOMPILER_API_KEY")
+        ),
+        "publishing": "Cloudflare Pages",
+        "publishing_configured": bool(
+            os.getenv("CLOUDFLARE_API_TOKEN")
+            and os.getenv("CLOUDFLARE_ACCOUNT_ID")
         )
     }
 
@@ -793,7 +1402,7 @@ async def info():
 
     return {
         "name": "NEXORA AI BUILDER",
-        "version": "3.1.0",
+        "version": "3.2.0",
         "features": [
             "AI application generation",
             "Screenshot-to-website generation",
@@ -802,6 +1411,7 @@ async def info():
             "Python cloud execution",
             "Live preview foundation",
             "Gemini automatic retries",
-            "Gemini fallback model"
+            "Gemini fallback model",
+            "Cloudflare Pages publishing"
         ]
     }
