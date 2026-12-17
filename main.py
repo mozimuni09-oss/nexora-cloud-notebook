@@ -70,7 +70,7 @@ publish_requests = {}
 app = FastAPI(
     title="NEXORA AI BUILDER",
     description="AI-powered application creation platform",
-    version="3.3.0"
+    version="3.4.0"
 )
 
 app.mount(
@@ -298,9 +298,7 @@ async def generate_with_fallback(client, contents, config):
 
                 if attempt < 2:
 
-                    delay = 2 ** attempt
-
-                    await asyncio.sleep(delay)
+                    await asyncio.sleep(2 ** attempt)
 
                 else:
 
@@ -486,6 +484,51 @@ def make_pages_project_name(name, project_id=None):
     return (
         f"nexora-{clean_name[:35]}-{identity_hash}"
     )[:58].rstrip("-")
+
+
+def normalize_pages_url(value, fallback_name):
+
+    """
+    Normalize Cloudflare Pages URLs.
+
+    Accepts:
+    - project-name
+    - project-name.pages.dev
+    - https://project-name.pages.dev
+    - URLs with accidentally repeated .pages.dev suffixes
+
+    Returns one HTTPS Pages URL.
+    """
+
+    if not value:
+
+        return f"https://{fallback_name}.pages.dev"
+
+    value = str(value).strip()
+
+    if not value:
+        return f"https://{fallback_name}.pages.dev"
+
+    value = re.sub(
+        r"^https?://",
+        "",
+        value,
+        flags=re.IGNORECASE
+    )
+
+    value = value.split("/", 1)[0].strip().lower()
+
+    value = re.sub(
+        r"(?:\.pages\.dev)+$",
+        "",
+        value,
+        flags=re.IGNORECASE
+    )
+
+    if not value:
+        value = fallback_name
+
+    return f"https://{value}.pages.dev"
 
 
 def get_asset_hash(file_path, content):
@@ -982,9 +1025,7 @@ async def publish_project(
             timeout=httpx.Timeout(90.0)
         ) as client:
 
-            # ----------------------------------
             # 1. CREATE OR FIND PROJECT
-            # ----------------------------------
 
             project_result = await get_or_create_pages_project(
                 client=client,
@@ -993,9 +1034,7 @@ async def publish_project(
                 api_headers=api_headers
             )
 
-            # ----------------------------------
             # 2. REQUEST UPLOAD TOKEN
-            # ----------------------------------
 
             upload_token_url = (
                 f"{CLOUDFLARE_API_BASE}/accounts/"
@@ -1029,9 +1068,7 @@ async def publish_project(
                 "Content-Type": "application/json"
             }
 
-            # ----------------------------------
             # 3. PREPARE ASSETS AND MANIFEST
-            # ----------------------------------
 
             manifest = {}
             assets = []
@@ -1089,9 +1126,7 @@ async def publish_project(
                     detail="No publishable application assets were found."
                 )
 
-            # ----------------------------------
             # 4. UPLOAD ASSETS
-            # ----------------------------------
 
             upload_assets_url = (
                 f"{CLOUDFLARE_API_BASE}/pages/assets/upload"
@@ -1127,9 +1162,7 @@ async def publish_project(
                     )
                 )
 
-            # ----------------------------------
             # 5. CREATE PRODUCTION DEPLOYMENT
-            # ----------------------------------
 
             deployment_url = (
                 f"{CLOUDFLARE_API_BASE}/accounts/"
@@ -1141,12 +1174,6 @@ async def publish_project(
                 manifest,
                 separators=(",", ":")
             )
-
-            # IMPORTANT:
-            # Every normal field is supplied as a multipart
-            # field with no filename. This forces HTTPX to
-            # send multipart/form-data even when there are
-            # no special configuration files.
 
             multipart_fields = [
                 (
@@ -1173,7 +1200,6 @@ async def publish_project(
                 )
             ]
 
-            # Add special Cloudflare files as actual file parts.
             multipart_fields.extend(
                 item[1]
                 for item in deployment_files
@@ -1187,9 +1213,7 @@ async def publish_project(
                 files=multipart_fields
             )
 
-            # ----------------------------------
-            # 6. RETURN LIVE URL
-            # ----------------------------------
+            # 6. RETURN NORMALIZED LIVE URL
 
             deployment = deployment_result.get(
                 "result",
@@ -1207,22 +1231,18 @@ async def publish_project(
                 "subdomain"
             )
 
-            public_url = (
-                f"https://{project_subdomain}.pages.dev"
-                if project_subdomain
-                else deployment_live_url
+            public_url = normalize_pages_url(
+                project_subdomain,
+                project_name
+            ) if project_subdomain else normalize_pages_url(
+                deployment_live_url,
+                project_name
             )
-
-            if not public_url:
-
-                public_url = (
-                    f"https://{project_name}.pages.dev"
-                )
 
             logger.info(
                 "Cloudflare deployment created: project=%s url=%s status=%s",
                 project_name,
-                deployment_live_url,
+                public_url,
                 deployment_status
             )
 
@@ -1416,7 +1436,7 @@ async def health():
     return {
         "status": "online",
         "application": "NEXORA AI BUILDER",
-        "version": "3.3.0",
+        "version": "3.4.0",
         "ai_engine": "Gemini",
         "ai_configured": bool(
             os.getenv("GEMINI_API_KEY")
@@ -1446,7 +1466,7 @@ async def info():
 
     return {
         "name": "NEXORA AI BUILDER",
-        "version": "3.3.0",
+        "version": "3.4.0",
         "features": [
             "AI application generation",
             "Screenshot-to-website generation",
@@ -1456,6 +1476,8 @@ async def info():
             "Live preview foundation",
             "Gemini automatic retries",
             "Gemini fallback model",
-            "Cloudflare Pages publishing"
+            "Cloudflare Pages publishing",
+            "Automatic Cloudflare Pages URL normalization"
         ]
     }
+
