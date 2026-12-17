@@ -1,3 +1,4 @@
+
 import asyncio
 import os
 import json
@@ -14,6 +15,11 @@ from pydantic import BaseModel, Field
 
 from google import genai
 from google.genai import types
+
+
+# ==========================================
+# CONFIGURATION
+# ==========================================
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("nexora")
@@ -50,7 +56,7 @@ ALLOWED_IMAGE_TYPES = {
 app = FastAPI(
     title="NEXORA AI BUILDER",
     description="AI-powered application creation platform",
-    version="3.0.0"
+    version="3.1.0"
 )
 
 app.mount(
@@ -71,10 +77,12 @@ class CodeRequest(BaseModel):
 
 class AIProjectRequest(BaseModel):
     prompt: str = Field(min_length=5, max_length=8000)
+
     image_base64: str | None = Field(
         default=None,
         max_length=7_000_000
     )
+
     image_mime_type: str | None = None
 
 
@@ -91,6 +99,7 @@ class GeneratedProject(BaseModel):
 
 class AIEditRequest(BaseModel):
     prompt: str = Field(min_length=3, max_length=8000)
+
     files: list[ProjectFile] = Field(
         min_length=1,
         max_length=30
@@ -165,65 +174,9 @@ IMPORTANT:
 # ==========================================
 # SHARED HELPERS
 # ==========================================
-async def generate_with_fallback(client, contents, config):
 
-    models = list(dict.fromkeys([
-        GEMINI_MODEL,
-        GEMINI_FALLBACK_MODEL
-    ]))
-
-    last_error = None
-
-    for model in models:
-        for attempt in range(3):
-
-            try:
-                logger.info(
-                    "Trying Gemini model %s (attempt %s)",
-                    model,
-                    attempt + 1
-                )
-
-                return await client.models.generate_content(
-                    model=model,
-                    contents=contents,
-                    config=config
-                )
-
-            except Exception as error:
-
-                last_error = error
-
-                error_text = str(error).lower()
-
-                temporary_error = (
-                    "503" in error_text
-                    or "429" in error_text
-                    or "unavailable" in error_text
-                    or "resource_exhausted" in error_text
-                    or "rate limit" in error_text
-                )
-
-                if not temporary_error:
-                    raise
-
-                logger.warning(
-                    "Temporary Gemini error on %s: %s",
-                    model,
-                    error
-                )
-
-                if attempt < 2:
-                    await asyncio.sleep(2 ** attempt)
-
-                else:
-                    logger.warning(
-                        "Switching away from Gemini model %s",
-                        model
-                    )
-
-    raise last_error
 def get_client():
+
     api_key = os.getenv("GEMINI_API_KEY")
 
     if not api_key:
@@ -235,16 +188,128 @@ def get_client():
     return genai.Client(api_key=api_key)
 
 
+def is_temporary_gemini_error(error):
+
+    error_text = str(error).lower()
+
+    temporary_codes = (
+        "429",
+        "500",
+        "502",
+        "503",
+        "504"
+    )
+
+    temporary_terms = (
+        "unavailable",
+        "resource_exhausted",
+        "rate limit",
+        "high demand",
+        "temporarily",
+        "internal server error"
+    )
+
+    return (
+        any(code in error_text for code in temporary_codes)
+        or any(term in error_text for term in temporary_terms)
+    )
+
+
+async def generate_with_fallback(client, contents, config):
+
+    models = list(dict.fromkeys([
+        GEMINI_MODEL,
+        GEMINI_FALLBACK_MODEL
+    ]))
+
+    last_error = None
+
+    for model in models:
+
+        for attempt in range(3):
+
+            try:
+
+                logger.info(
+                    "Gemini request: model=%s attempt=%s",
+                    model,
+                    attempt + 1
+                )
+
+                response = await client.models.generate_content(
+                    model=model,
+                    contents=contents,
+                    config=config
+                )
+
+                logger.info(
+                    "Gemini response received from %s",
+                    model
+                )
+
+                return response
+
+            except Exception as error:
+
+                last_error = error
+
+                if not is_temporary_gemini_error(error):
+
+                    logger.exception(
+                        "Non-retryable Gemini error on %s",
+                        model
+                    )
+
+                    raise
+
+                logger.warning(
+                    "Temporary Gemini error on %s: %s",
+                    model,
+                    error
+                )
+
+                if attempt < 2:
+
+                    delay = 2 ** attempt
+
+                    logger.info(
+                        "Retrying Gemini in %s seconds",
+                        delay
+                    )
+
+                    await asyncio.sleep(delay)
+
+                else:
+
+                    logger.warning(
+                        "All attempts failed for %s",
+                        model
+                    )
+
+    logger.error(
+        "All Gemini models failed. Last error: %s",
+        last_error
+    )
+
+    raise last_error
+
+
 def get_finish_reason(response):
+
     try:
+
         candidate = response.candidates[0]
         reason = candidate.finish_reason
+
         return getattr(reason, "name", str(reason))
+
     except (AttributeError, IndexError, TypeError):
+
         return "UNKNOWN"
 
 
 def validate_files(files):
+
     if not files:
         raise ValueError("No project files were returned.")
 
@@ -255,6 +320,7 @@ def validate_files(files):
     total_size = 0
 
     for file in files:
+
         if not file.path or not isinstance(file.content, str):
             raise ValueError("A project file is invalid.")
 
@@ -267,14 +333,21 @@ def validate_files(files):
             or ":" in file.path
             or len(file.path) > 150
         ):
-            raise ValueError("An invalid file path was generated.")
+
+            raise ValueError(
+                "An invalid file path was generated."
+            )
 
         if file.path in seen_paths:
-            raise ValueError("Duplicate file paths were generated.")
+
+            raise ValueError(
+                "Duplicate file paths were generated."
+            )
 
         seen_paths.add(file.path)
 
         if len(file.content) > 80000:
+
             raise ValueError(
                 f"Generated file is too large: {file.path}"
             )
@@ -282,35 +355,44 @@ def validate_files(files):
         total_size += len(file.content)
 
     if total_size > 250000:
-        raise ValueError("The project is too large.")
+
+        raise ValueError(
+            "The project is too large."
+        )
 
     return files
 
 
 def decode_reference_image(request):
+
     if not request.image_base64:
         return None
 
     mime_type = request.image_mime_type
 
     if mime_type not in ALLOWED_IMAGE_TYPES:
+
         raise HTTPException(
             status_code=400,
             detail="Use a PNG, JPG or WebP screenshot."
         )
 
     try:
+
         image_data = base64.b64decode(
             request.image_base64,
             validate=True
         )
+
     except (ValueError, binascii.Error):
+
         raise HTTPException(
             status_code=400,
             detail="The uploaded image is invalid."
         )
 
     if not image_data or len(image_data) > MAX_IMAGE_BYTES:
+
         raise HTTPException(
             status_code=413,
             detail="The screenshot must be smaller than 5 MB."
@@ -340,16 +422,19 @@ async def generate_project(request: AIProjectRequest):
     ]
 
     if image_part:
+
         contents.append(
             "Use this uploaded screenshot as the visual design reference."
         )
+
         contents.append(image_part)
 
     try:
+
         async with get_client().aio as client:
 
-            response = await client.models.generate_content(
-                model=GEMINI_MODEL,
+            response = await generate_with_fallback(
+                client=client,
                 contents=contents,
                 config=types.GenerateContentConfig(
                     system_instruction=SYSTEM_INSTRUCTION,
@@ -361,6 +446,7 @@ async def generate_project(request: AIProjectRequest):
             )
 
         if not response.text:
+
             raise HTTPException(
                 status_code=502,
                 detail="Gemini returned an empty response."
@@ -374,19 +460,26 @@ async def generate_project(request: AIProjectRequest):
         )
 
         if finish_reason == "MAX_TOKENS":
+
             raise HTTPException(
                 status_code=502,
                 detail="The generated project was too large. Simplify the request."
             )
 
         try:
+
             project = GeneratedProject.model_validate_json(
                 response.text
             )
+
             validate_files(project.files)
 
         except Exception as error:
-            logger.warning("Project validation failed: %s", error)
+
+            logger.warning(
+                "Project validation failed: %s",
+                error
+            )
 
             raise HTTPException(
                 status_code=502,
@@ -403,11 +496,18 @@ async def generate_project(request: AIProjectRequest):
         raise
 
     except Exception:
-        logger.exception("NEXORA generation failed")
+
+        logger.exception(
+            "NEXORA generation failed"
+        )
 
         raise HTTPException(
             status_code=502,
-            detail="Gemini generation failed. Check the Render logs."
+            detail=(
+                "Gemini generation failed after retrying "
+                "the available models. Check Render logs "
+                "and verify your configured model names."
+            )
         )
 
 
@@ -419,6 +519,7 @@ async def generate_project(request: AIProjectRequest):
 async def edit_project(request: AIEditRequest):
 
     try:
+
         validate_files(request.files)
 
         project_context = json.dumps(
@@ -439,8 +540,8 @@ Return only files that actually need changes.
 
         async with get_client().aio as client:
 
-            response = await client.models.generate_content(
-                model=GEMINI_MODEL,
+            response = await generate_with_fallback(
+                client=client,
                 contents=prompt,
                 config=types.GenerateContentConfig(
                     system_instruction=EDIT_INSTRUCTION,
@@ -452,18 +553,21 @@ Return only files that actually need changes.
             )
 
         if not response.text:
+
             raise HTTPException(
                 status_code=502,
                 detail="The AI returned an empty editing response."
             )
 
         if get_finish_reason(response) == "MAX_TOKENS":
+
             raise HTTPException(
                 status_code=502,
                 detail="The edit was too large. Try a smaller change."
             )
 
         try:
+
             result = AIEditResult.model_validate_json(
                 response.text
             )
@@ -471,7 +575,11 @@ Return only files that actually need changes.
             validate_files(result.files)
 
         except Exception as error:
-            logger.warning("AI edit validation failed: %s", error)
+
+            logger.warning(
+                "AI edit validation failed: %s",
+                error
+            )
 
             raise HTTPException(
                 status_code=502,
@@ -491,11 +599,17 @@ Return only files that actually need changes.
         raise
 
     except Exception:
-        logger.exception("NEXORA AI editing failed")
+
+        logger.exception(
+            "NEXORA AI editing failed"
+        )
 
         raise HTTPException(
             status_code=502,
-            detail="AI editing failed. Check the Render logs."
+            detail=(
+                "AI editing failed after retrying "
+                "the available models. Check Render logs."
+            )
         )
 
 
@@ -509,6 +623,7 @@ async def run_code(request: CodeRequest):
     api_key = os.getenv("ONLINECOMPILER_API_KEY")
 
     if not api_key:
+
         raise HTTPException(
             status_code=500,
             detail="ONLINECOMPILER_API_KEY is missing from Render."
@@ -527,7 +642,9 @@ async def run_code(request: CodeRequest):
     }
 
     try:
+
         async with httpx.AsyncClient(timeout=40.0) as client:
+
             response = await client.post(
                 ONLINECOMPILER_URL,
                 headers=headers,
@@ -535,18 +652,21 @@ async def run_code(request: CodeRequest):
             )
 
         if response.status_code in (401, 403):
+
             raise HTTPException(
                 status_code=502,
                 detail="OnlineCompiler rejected your API key."
             )
 
         if response.status_code == 429:
+
             raise HTTPException(
                 status_code=429,
                 detail="OnlineCompiler API limit reached."
             )
 
         if response.status_code >= 400:
+
             raise HTTPException(
                 status_code=502,
                 detail=f"OnlineCompiler returned HTTP {response.status_code}."
@@ -555,6 +675,7 @@ async def run_code(request: CodeRequest):
         result = response.json()
 
         if not isinstance(result, dict):
+
             raise HTTPException(
                 status_code=502,
                 detail="OnlineCompiler returned an unexpected response."
@@ -575,6 +696,7 @@ async def run_code(request: CodeRequest):
             message += ("\n" if message else "") + error
 
         if not message:
+
             message = (
                 "Execution completed successfully."
                 if success
@@ -596,18 +718,21 @@ async def run_code(request: CodeRequest):
         raise
 
     except httpx.TimeoutException:
+
         raise HTTPException(
             status_code=504,
             detail="Execution timed out. Please try again."
         )
 
     except httpx.RequestError:
+
         raise HTTPException(
             status_code=502,
             detail="Could not connect to OnlineCompiler."
         )
 
     except ValueError:
+
         raise HTTPException(
             status_code=502,
             detail="OnlineCompiler returned invalid JSON."
@@ -615,7 +740,7 @@ async def run_code(request: CodeRequest):
 
 
 # ==========================================
-# HOME, HEALTH AND INFORMATION
+# HOME
 # ==========================================
 
 @app.get("/")
@@ -624,6 +749,7 @@ async def home():
     index_file = TEMPLATES_DIR / "index.html"
 
     if not index_file.exists():
+
         return {
             "application": "NEXORA AI BUILDER",
             "status": "online"
@@ -632,15 +758,23 @@ async def home():
     return FileResponse(index_file)
 
 
+# ==========================================
+# HEALTH CHECK
+# ==========================================
+
 @app.get("/api/health")
 async def health():
 
     return {
         "status": "online",
         "application": "NEXORA AI BUILDER",
-        "version": "3.0.0",
+        "version": "3.1.0",
         "ai_engine": "Gemini",
-        "ai_configured": bool(os.getenv("GEMINI_API_KEY")),
+        "ai_configured": bool(
+            os.getenv("GEMINI_API_KEY")
+        ),
+        "primary_model": GEMINI_MODEL,
+        "fallback_model": GEMINI_FALLBACK_MODEL,
         "screenshot_generation": True,
         "ai_editing": True,
         "execution": "OnlineCompiler",
@@ -650,17 +784,24 @@ async def health():
     }
 
 
+# ==========================================
+# APPLICATION INFORMATION
+# ==========================================
+
 @app.get("/api/info")
 async def info():
 
     return {
         "name": "NEXORA AI BUILDER",
+        "version": "3.1.0",
         "features": [
             "AI application generation",
             "Screenshot-to-website generation",
             "AI editing agent",
             "Multi-file project generation",
             "Python cloud execution",
-            "Live preview foundation"
+            "Live preview foundation",
+            "Gemini automatic retries",
+            "Gemini fallback model"
         ]
     }
