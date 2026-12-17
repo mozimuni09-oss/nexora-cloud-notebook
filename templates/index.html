@@ -1,0 +1,70 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>NEXORA Cloud Notebook</title>
+    <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+
+<header class="topbar">
+    <div class="brand">
+        <span class="brand-icon">✦</span>
+        <span>NEXORA</span>
+        <span class="brand-light">Cloud Notebook</span>
+    </div>
+
+    <div class="top-actions">
+        <span class="status">
+            <span class="status-dot"></span>
+            Connected
+        </span>
+        <button id="saveNotebook">Save</button>
+    </div>
+</header>
+
+<div class="toolbar">
+    <button id="addCell">＋ Code</button>
+    <button id="runAll">▶ Run all</button>
+    <button id="clearAll">Clear outputs</button>
+    <span class="runtime">Python 3 · Cloud runtime pending</span>
+</div>
+
+<main class="workspace">
+
+    <section class="notebook-header">
+        <input
+            id="notebookTitle"
+            type="text"
+            value="Untitled Notebook"
+            aria-label="Notebook title"
+        >
+
+        <p>
+            Welcome to NEXORA Cloud Notebook.
+            Write Python code and organize your experiments.
+        </p>
+    </section>
+
+    <section id="cells"></section>
+
+    <button class="add-bottom" id="addCellBottom">
+        ＋ Add code cell
+    </button>
+
+    <div id="globalStatus" class="global-status">
+        Ready. Cloud execution is not configured yet.
+    </div>
+
+</main>
+
+<footer>
+    NEXORA Cloud Notebook · Python Workspace
+</footer>
+
+<script src="/static/script.js"></script>
+
+</body>
+</html>
