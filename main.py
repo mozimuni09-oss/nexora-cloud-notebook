@@ -2,6 +2,8 @@
 import os
 import json
 import logging
+import base64
+import binascii
 from pathlib import Path, PurePosixPath
 
 import httpx
@@ -32,10 +34,18 @@ GEMINI_MODEL = os.getenv(
     "gemini-3.8-flash"
 )
 
+MAX_IMAGE_BYTES = 5 * 1024 * 1024
+
+ALLOWED_IMAGE_TYPES = {
+    "image/png",
+    "image/jpeg",
+    "image/webp"
+}
+
 app = FastAPI(
     title="NEXORA AI BUILDER",
     description="AI-powered application creation platform",
-    version="2.1.0"
+    version="3.0.0"
 )
 
 app.mount(
@@ -56,6 +66,11 @@ class CodeRequest(BaseModel):
 
 class AIProjectRequest(BaseModel):
     prompt: str = Field(min_length=5, max_length=8000)
+    image_base64: str | None = Field(
+        default=None,
+        max_length=7_000_000
+    )
+    image_mime_type: str | None = None
 
 
 class ProjectFile(BaseModel):
@@ -69,8 +84,21 @@ class GeneratedProject(BaseModel):
     files: list[ProjectFile]
 
 
+class AIEditRequest(BaseModel):
+    prompt: str = Field(min_length=3, max_length=8000)
+    files: list[ProjectFile] = Field(
+        min_length=1,
+        max_length=30
+    )
+
+
+class AIEditResult(BaseModel):
+    summary: str
+    files: list[ProjectFile]
+
+
 # ==========================================
-# AI PROJECT GENERATION ENGINE
+# AI INSTRUCTIONS
 # ==========================================
 
 SYSTEM_INSTRUCTION = """
@@ -78,32 +106,71 @@ You are NEXORA, a professional AI software engineering agent.
 
 Build usable software projects from natural-language descriptions.
 
-IMPORTANT OUTPUT RULES:
-
+RULES:
 1. Return valid JSON matching the supplied response schema.
-2. Never return Markdown fences or explanations outside JSON.
-3. Generate complete, working source files.
-4. Prefer simple, reliable project structures.
-5. For ordinary websites, use HTML, CSS and JavaScript.
-6. Include responsive layouts and functional interactions.
-7. Generate only the files actually needed.
-8. Normally generate 4 to 8 files, not dozens.
-9. Keep code efficient and avoid unnecessary repetition.
-10. Do not generate huge documentation files.
-11. Never use placeholder code for essential functionality.
-12. Never pretend an external service is connected when it is not.
-13. Use environment variables for secrets.
-14. Never include real API keys or passwords.
-15. Do not generate malicious software.
+2. Generate complete, working source files.
+3. Use clean, maintainable code.
+4. Build polished, responsive interfaces.
+5. Make interactions functional.
+6. Never pretend an external service is connected when it is not.
+7. Use environment variables for secrets.
+8. Never include real API keys or passwords.
+9. Do not generate malicious software.
+10. Prefer simple, reliable project structures.
+11. Normally generate 4 to 8 files.
+12. Keep projects compact.
 
-For a website, normally include:
-- index.html
-- style.css
-- script.js
-- Any additional files genuinely required.
+For website projects, normally use HTML, CSS and JavaScript.
 
-Keep the project compact enough to return as complete JSON.
+When a reference screenshot is provided:
+- Analyze its visual layout and structure.
+- Identify its colors, typography and spacing.
+- Recreate its major sections and components.
+- Match its visual appearance as closely as practical.
+- Make the result responsive on mobile and desktop.
+- Do not copy proprietary logos or personal branding.
+- Create original content and branding when requested.
 """
+
+
+EDIT_INSTRUCTION = """
+You are NEXORA's AI Editing Agent.
+
+You are editing an EXISTING software project.
+
+The user will provide:
+1. Existing project files.
+2. An instruction describing the requested changes.
+
+IMPORTANT:
+- Understand the existing project before editing.
+- Preserve the existing architecture and coding style.
+- Change only files necessary to complete the request.
+- Do not unnecessarily rewrite unrelated files.
+- Preserve existing working features.
+- Return the COMPLETE updated content of every changed file.
+- You may create a new file when genuinely necessary.
+- Never return unchanged files.
+- Never return explanations inside file content.
+- Include a concise summary of the changes.
+- Return valid JSON matching the supplied schema.
+"""
+
+
+# ==========================================
+# SHARED HELPERS
+# ==========================================
+
+def get_client():
+    api_key = os.getenv("GEMINI_API_KEY")
+
+    if not api_key:
+        raise HTTPException(
+            status_code=500,
+            detail="GEMINI_API_KEY is missing from Render."
+        )
+
+    return genai.Client(api_key=api_key)
 
 
 def get_finish_reason(response):
@@ -115,19 +182,19 @@ def get_finish_reason(response):
         return "UNKNOWN"
 
 
-def validate_project(project):
-    if not project.files:
-        raise ValueError("The AI did not generate any project files.")
+def validate_files(files):
+    if not files:
+        raise ValueError("No project files were returned.")
 
-    if len(project.files) > 30:
+    if len(files) > 30:
         raise ValueError("The project contains too many files.")
 
-    total_size = 0
     seen_paths = set()
+    total_size = 0
 
-    for file in project.files:
-        if not file.path:
-            raise ValueError("A generated file has no path.")
+    for file in files:
+        if not file.path or not isinstance(file.content, str):
+            raise ValueError("A project file is invalid.")
 
         path = PurePosixPath(file.path)
 
@@ -136,11 +203,12 @@ def validate_project(project):
             or ".." in path.parts
             or "\\" in file.path
             or ":" in file.path
+            or len(file.path) > 150
         ):
-            raise ValueError("The AI generated an invalid file path.")
+            raise ValueError("An invalid file path was generated.")
 
         if file.path in seen_paths:
-            raise ValueError("The AI generated duplicate file paths.")
+            raise ValueError("Duplicate file paths were generated.")
 
         seen_paths.add(file.path)
 
@@ -152,32 +220,75 @@ def validate_project(project):
         total_size += len(file.content)
 
     if total_size > 250000:
-        raise ValueError("The generated project is too large.")
+        raise ValueError("The project is too large.")
 
-    return project
+    return files
 
+
+def decode_reference_image(request):
+    if not request.image_base64:
+        return None
+
+    mime_type = request.image_mime_type
+
+    if mime_type not in ALLOWED_IMAGE_TYPES:
+        raise HTTPException(
+            status_code=400,
+            detail="Use a PNG, JPG or WebP screenshot."
+        )
+
+    try:
+        image_data = base64.b64decode(
+            request.image_base64,
+            validate=True
+        )
+    except (ValueError, binascii.Error):
+        raise HTTPException(
+            status_code=400,
+            detail="The uploaded image is invalid."
+        )
+
+    if not image_data or len(image_data) > MAX_IMAGE_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail="The screenshot must be smaller than 5 MB."
+        )
+
+    return types.Part.from_bytes(
+        data=image_data,
+        mime_type=mime_type
+    )
+
+
+# ==========================================
+# AI PROJECT GENERATION
+# ==========================================
 
 @app.post("/api/ai/generate")
 async def generate_project(request: AIProjectRequest):
 
-    api_key = os.getenv("GEMINI_API_KEY")
+    image_part = decode_reference_image(request)
 
-    if not api_key:
-        raise HTTPException(
-            status_code=500,
-            detail="GEMINI_API_KEY is missing from Render."
+    contents = [
+        (
+            "Build this application. Generate a complete, "
+            "compact implementation with all essential files.\n\n"
+            f"User request:\n{request.prompt}"
         )
+    ]
+
+    if image_part:
+        contents.append(
+            "Use this uploaded screenshot as the visual design reference."
+        )
+        contents.append(image_part)
 
     try:
-        async with genai.Client(api_key=api_key).aio as client:
+        async with get_client().aio as client:
 
             response = await client.models.generate_content(
                 model=GEMINI_MODEL,
-                contents=(
-                    "Build this application. Generate a complete, "
-                    "compact implementation with all essential files.\n\n"
-                    + request.prompt
-                ),
+                contents=contents,
                 config=types.GenerateContentConfig(
                     system_instruction=SYSTEM_INSTRUCTION,
                     response_mime_type="application/json",
@@ -196,43 +307,28 @@ async def generate_project(request: AIProjectRequest):
         finish_reason = get_finish_reason(response)
 
         logger.info(
-            "Gemini generation finished with reason: %s",
+            "Generation finished: %s",
             finish_reason
         )
 
         if finish_reason == "MAX_TOKENS":
             raise HTTPException(
                 status_code=502,
-                detail=(
-                    "The generated project was too large for one response. "
-                    "Please simplify your request and try again."
-                )
+                detail="The generated project was too large. Simplify the request."
             )
 
         try:
             project = GeneratedProject.model_validate_json(
                 response.text
             )
-        except Exception as parse_error:
-            logger.warning(
-                "Gemini returned incomplete or invalid JSON: %s",
-                str(parse_error)
-            )
+            validate_files(project.files)
+
+        except Exception as error:
+            logger.warning("Project validation failed: %s", error)
 
             raise HTTPException(
                 status_code=502,
-                detail=(
-                    "Gemini generated an incomplete project response. "
-                    "Please try again with a shorter project description."
-                )
-            )
-
-        try:
-            project = validate_project(project)
-        except ValueError as validation_error:
-            raise HTTPException(
-                status_code=502,
-                detail=str(validation_error)
+                detail="Gemini returned an incomplete or invalid project. Please try again."
             )
 
         return {
@@ -245,14 +341,99 @@ async def generate_project(request: AIProjectRequest):
         raise
 
     except Exception:
-        logger.exception("NEXORA AI generation failed")
+        logger.exception("NEXORA generation failed")
 
         raise HTTPException(
             status_code=502,
-            detail=(
-                "Gemini generation failed. Check the Render logs "
-                "for the underlying error."
+            detail="Gemini generation failed. Check the Render logs."
+        )
+
+
+# ==========================================
+# AI EDITING AGENT
+# ==========================================
+
+@app.post("/api/ai/edit")
+async def edit_project(request: AIEditRequest):
+
+    try:
+        validate_files(request.files)
+
+        project_context = json.dumps(
+            [file.model_dump() for file in request.files],
+            ensure_ascii=False
+        )
+
+        prompt = f"""
+USER REQUEST:
+{request.prompt}
+
+EXISTING PROJECT FILES:
+{project_context}
+
+Edit this existing project according to the user's request.
+Return only files that actually need changes.
+"""
+
+        async with get_client().aio as client:
+
+            response = await client.models.generate_content(
+                model=GEMINI_MODEL,
+                contents=prompt,
+                config=types.GenerateContentConfig(
+                    system_instruction=EDIT_INSTRUCTION,
+                    response_mime_type="application/json",
+                    response_schema=AIEditResult,
+                    temperature=0.2,
+                    max_output_tokens=24000
+                )
             )
+
+        if not response.text:
+            raise HTTPException(
+                status_code=502,
+                detail="The AI returned an empty editing response."
+            )
+
+        if get_finish_reason(response) == "MAX_TOKENS":
+            raise HTTPException(
+                status_code=502,
+                detail="The edit was too large. Try a smaller change."
+            )
+
+        try:
+            result = AIEditResult.model_validate_json(
+                response.text
+            )
+
+            validate_files(result.files)
+
+        except Exception as error:
+            logger.warning("AI edit validation failed: %s", error)
+
+            raise HTTPException(
+                status_code=502,
+                detail="The AI returned an incomplete edit. Please try again."
+            )
+
+        return {
+            "success": True,
+            "summary": result.summary,
+            "updated_files": [
+                file.model_dump()
+                for file in result.files
+            ]
+        }
+
+    except HTTPException:
+        raise
+
+    except Exception:
+        logger.exception("NEXORA AI editing failed")
+
+        raise HTTPException(
+            status_code=502,
+            detail="AI editing failed. Check the Render logs."
         )
 
 
@@ -306,10 +487,7 @@ async def run_code(request: CodeRequest):
         if response.status_code >= 400:
             raise HTTPException(
                 status_code=502,
-                detail=(
-                    f"OnlineCompiler returned HTTP "
-                    f"{response.status_code}."
-                )
+                detail=f"OnlineCompiler returned HTTP {response.status_code}."
             )
 
         result = response.json()
@@ -375,7 +553,7 @@ async def run_code(request: CodeRequest):
 
 
 # ==========================================
-# HEALTH AND INFORMATION
+# HOME, HEALTH AND INFORMATION
 # ==========================================
 
 @app.get("/")
@@ -386,8 +564,7 @@ async def home():
     if not index_file.exists():
         return {
             "application": "NEXORA AI BUILDER",
-            "status": "online",
-            "message": "AI builder frontend is being developed."
+            "status": "online"
         }
 
     return FileResponse(index_file)
@@ -399,9 +576,11 @@ async def health():
     return {
         "status": "online",
         "application": "NEXORA AI BUILDER",
-        "version": "2.1.0",
+        "version": "3.0.0",
         "ai_engine": "Gemini",
         "ai_configured": bool(os.getenv("GEMINI_API_KEY")),
+        "screenshot_generation": True,
+        "ai_editing": True,
         "execution": "OnlineCompiler",
         "execution_configured": bool(
             os.getenv("ONLINECOMPILER_API_KEY")
@@ -416,11 +595,10 @@ async def info():
         "name": "NEXORA AI BUILDER",
         "features": [
             "AI application generation",
+            "Screenshot-to-website generation",
+            "AI editing agent",
             "Multi-file project generation",
             "Python cloud execution",
-            "AI engineering engine",
-            "Project workspace foundation",
-            "Live preview foundation",
-            "Application deployment foundation"
+            "Live preview foundation"
         ]
     }
