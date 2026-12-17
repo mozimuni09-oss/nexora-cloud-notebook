@@ -1,0 +1,253 @@
+
+* {
+    box-sizing: border-box;
+}
+
+:root {
+    --bg: #0b1020;
+    --panel: #111a2c;
+    --panel-light: #18243a;
+    --border: #263650;
+    --text: #edf2ff;
+    --muted: #94a3b8;
+    --accent: #7587ff;
+    --green: #36d399;
+}
+
+body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: Inter, Arial, sans-serif;
+}
+
+button, input, textarea {
+    font: inherit;
+}
+
+.topbar {
+    height: 65px;
+    padding: 0 25px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    background: #10182a;
+    border-bottom: 1px solid var(--border);
+}
+
+.brand {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    font-size: 18px;
+    font-weight: 800;
+}
+
+.brand-icon {
+    color: var(--accent);
+    font-size: 25px;
+}
+
+.brand-light {
+    color: var(--muted);
+    font-size: 14px;
+    font-weight: 400;
+}
+
+.top-actions {
+    display: flex;
+    align-items: center;
+    gap: 18px;
+}
+
+.status {
+    color: var(--muted);
+    font-size: 12px;
+}
+
+.status-dot {
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    background: var(--green);
+    border-radius: 50%;
+    margin-right: 5px;
+}
+
+button {
+    border: 1px solid var(--border);
+    background: var(--panel-light);
+    color: var(--text);
+    padding: 10px 15px;
+    border-radius: 7px;
+    cursor: pointer;
+    transition: .2s;
+}
+
+button:hover {
+    background: #293957;
+    border-color: var(--accent);
+}
+
+.toolbar {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding: 13px 25px;
+    background: #0e1627;
+    border-bottom: 1px solid var(--border);
+}
+
+#runAll {
+    background: #5269ec;
+    border-color: #5269ec;
+}
+
+.runtime {
+    margin-left: auto;
+    color: var(--muted);
+    font-size: 12px;
+}
+
+.workspace {
+    max-width: 1100px;
+    margin: 35px auto;
+    padding: 0 22px;
+}
+
+.notebook-header {
+    margin-bottom: 30px;
+}
+
+#notebookTitle {
+    background: transparent;
+    border: none;
+    color: white;
+    font-size: 27px;
+    font-weight: bold;
+    outline: none;
+    width: 100%;
+}
+
+.notebook-header p {
+    color: var(--muted);
+    font-size: 14px;
+    line-height: 1.7;
+}
+
+.cell {
+    margin-bottom: 22px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    overflow: hidden;
+    background: var(--panel);
+}
+
+.cell-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--border);
+    color: var(--muted);
+    font-size: 12px;
+}
+
+.cell-actions {
+    display: flex;
+    gap: 7px;
+}
+
+.cell-actions button {
+    padding: 6px 10px;
+    font-size: 12px;
+}
+
+.cell-actions .run-cell {
+    background: #263d79;
+    color: #dce5ff;
+}
+
+.code-editor {
+    width: 100%;
+    min-height: 115px;
+    resize: vertical;
+    padding: 17px;
+    background: #0c1424;
+    color: #d8e5ff;
+    border: none;
+    outline: none;
+    font-family: Consolas, monospace;
+    font-size: 14px;
+    line-height: 1.7;
+    tab-size: 4;
+}
+
+.output {
+    display: none;
+    padding: 15px;
+    background: #0a1120;
+    border-top: 1px solid var(--border);
+    color: var(--green);
+    font-family: Consolas, monospace;
+    font-size: 13px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.add-bottom {
+    width: 100%;
+    padding: 16px;
+    border: 1px dashed #445577;
+    background: transparent;
+    color: var(--muted);
+}
+
+.global-status {
+    padding: 15px;
+    margin-top: 25px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    color: var(--muted);
+    font-size: 13px;
+}
+
+footer {
+    text-align: center;
+    padding: 25px;
+    color: #66758e;
+    font-size: 12px;
+}
+
+@media(max-width: 650px) {
+    .topbar {
+        padding: 0 12px;
+    }
+
+    .brand {
+        font-size: 14px;
+    }
+
+    .brand-light {
+        display: none;
+    }
+
+    .toolbar {
+        padding: 12px;
+    }
+
+    .runtime {
+        width: 100%;
+        margin-left: 0;
+    }
+
+    .workspace {
+        padding: 0 12px;
+    }
+
+    #notebookTitle {
+        font-size: 22px;
+    }
+}
