@@ -1,17 +1,61 @@
 
-"use strict";
+/* =========================================
+   NEXORA AI BUILDER
+   Main workspace controller
+========================================= */
 
-/* =====================================
-   NEXORA CLOUD NOTEBOOK
-   Fresh notebook interface controller
-===================================== */
+const API = {
+    generate: "/api/ai/generate",
+    health: "/api/health"
+};
 
-const cellsContainer = document.getElementById("cells");
-const globalStatus = document.getElementById("globalStatus");
-const notebookTitle = document.getElementById("notebookTitle");
+const STORAGE_KEY = "nexora_ai_projects_v1";
 
-let cells = [];
-let nextCellId = 1;
+let project = {
+    id: null,
+    name: "Untitled Project",
+    description: "",
+    files: {}
+};
+
+let activeFile = null;
+let isGenerating = false;
+
+
+/* =========================================
+   ELEMENTS
+========================================= */
+
+const $ = (id) => document.getElementById(id);
+
+const promptInput = $("aiPrompt");
+const generateButton = $("generateButton");
+const chatMessages = $("chatMessages");
+const fileTree = $("fileTree");
+const codeEditor = $("codeEditor");
+const previewView = $("previewView");
+const codeView = $("codeView");
+const globalStatus = $("globalStatus");
+
+
+/* =========================================
+   UTILITIES
+========================================= */
+
+function showToast(message, type = "success") {
+    const container = $("toastContainer");
+
+    if (!container) return;
+
+    const toast = document.createElement("div");
+    toast.className = `toast ${type}`;
+    toast.textContent = message;
+
+    container.appendChild(toast);
+
+    setTimeout(() => toast.remove(), 3500);
+}
+
 
 function setStatus(message) {
     if (globalStatus) {
@@ -19,356 +63,750 @@ function setStatus(message) {
     }
 }
 
-function createCell(code = "") {
-    const cell = {
-        id: nextCellId++,
-        code,
-        input: "",
-        inputVisible: false,
-        output: "",
-        status: "idle"
-    };
 
-    cells.push(cell);
-    renderCells();
-    return cell;
+function escapeHTML(value) {
+    return String(value).replace(/[&<>"']/g, char => ({
+        "&": "&amp;",
+        "<": "&lt;",
+        ">": "&gt;",
+        '"': "&quot;",
+        "'": "&#039;"
+    })[char]);
 }
 
-function createButton(text, className, callback) {
-    const button = document.createElement("button");
 
-    button.type = "button";
-    button.textContent = text;
-    button.className = className;
-    button.addEventListener("click", callback);
+function setAgentStatus(message) {
+    const element = $("agentStatus");
 
-    return button;
+    if (element) {
+        element.innerHTML = `
+            <span class="status-dot"></span>
+            ${escapeHTML(message)}
+        `;
+    }
 }
 
-function renderCells() {
-    if (!cellsContainer) return;
 
-    cellsContainer.replaceChildren();
+function getStorage() {
+    try {
+        return JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}");
+    } catch {
+        return {};
+    }
+}
 
-    cells.forEach((cell, index) => {
-        const wrapper = document.createElement("section");
-        wrapper.className = "cell";
 
-        // Cell header
-        const header = document.createElement("div");
-        header.className = "cell-header";
+function saveStorage() {
+    try {
+        const projects = getStorage();
 
-        const label = document.createElement("span");
-        label.textContent = `In [${index + 1}]`;
-
-        const actions = document.createElement("div");
-        actions.className = "cell-actions";
-
-        const runButton = createButton(
-            cell.status === "running" ? "Running..." : "▶ Run",
-            "run-cell",
-            () => runCell(cell.id)
-        );
-
-        runButton.disabled = cell.status === "running";
-
-        const inputButton = createButton(
-            cell.inputVisible ? "Hide Input" : "Input",
-            "input-toggle",
-            () => {
-                cell.inputVisible = !cell.inputVisible;
-                renderCells();
-            }
-        );
-
-        inputButton.setAttribute(
-            "aria-expanded",
-            String(cell.inputVisible)
-        );
-
-        const deleteButton = createButton(
-            "Delete",
-            "delete-cell",
-            () => deleteCell(cell.id)
-        );
-
-        actions.append(runButton, inputButton, deleteButton);
-        header.append(label, actions);
-
-        // Python code editor
-        const editor = document.createElement("textarea");
-        editor.className = "code-editor";
-        editor.value = cell.code;
-        editor.placeholder = "# Write your Python code here...";
-        editor.spellcheck = false;
-
-        editor.addEventListener("input", () => {
-            cell.code = editor.value;
-        });
-
-        editor.addEventListener("keydown", event => {
-            if (event.key === "Tab") {
-                event.preventDefault();
-
-                const start = editor.selectionStart;
-                const end = editor.selectionEnd;
-
-                editor.setRangeText("    ", start, end, "end");
-                cell.code = editor.value;
-            }
-
-            if (
-                event.key === "Enter" &&
-                (event.ctrlKey || event.metaKey)
-            ) {
-                event.preventDefault();
-                runCell(cell.id);
-            }
-        });
-
-        wrapper.append(header, editor);
-
-        // Hidden input panel
-        if (cell.inputVisible) {
-            const panel = document.createElement("div");
-            panel.className = "input-panel";
-
-            const heading = document.createElement("div");
-            heading.textContent = "Python Input (stdin)";
-            heading.className = "input-heading";
-
-            const description = document.createElement("p");
-            description.textContent =
-                "Enter answers in order, one per line.";
-            description.className = "input-description";
-
-            const inputArea = document.createElement("textarea");
-            inputArea.className = "input-editor";
-            inputArea.value = cell.input;
-            inputArea.placeholder =
-                "Example:\nMustapha\n18";
-            inputArea.spellcheck = false;
-
-            inputArea.addEventListener("input", () => {
-                cell.input = inputArea.value;
-            });
-
-            const closeButton = createButton(
-                "Close Input",
-                "close-input",
-                () => {
-                    cell.inputVisible = false;
-                    renderCells();
-                }
-            );
-
-            panel.append(
-                heading,
-                description,
-                inputArea,
-                closeButton
-            );
-
-            wrapper.appendChild(panel);
+        if (!project.id) {
+            project.id = "project_" + Date.now();
         }
 
-        // Output area
-        const output = document.createElement("div");
-        output.className = "output";
+        projects[project.id] = {
+            ...project,
+            updatedAt: new Date().toISOString()
+        };
 
-        if (cell.output) {
-            output.style.display = "block";
-            output.textContent = cell.output;
-        }
+        localStorage.setItem(
+            STORAGE_KEY,
+            JSON.stringify(projects)
+        );
 
-        wrapper.appendChild(output);
-        cellsContainer.appendChild(wrapper);
-    });
+        return true;
+
+    } catch (error) {
+        console.error(error);
+        showToast("Could not save project. Browser storage may be full.", "error");
+        return false;
+    }
 }
 
-function deleteCell(id) {
-    cells = cells.filter(cell => cell.id !== id);
 
-    if (cells.length === 0) {
-        createCell();
+function updateProjectName() {
+    $("projectName").textContent = project.name;
+}
+
+
+/* =========================================
+   CHAT
+========================================= */
+
+function addChatMessage(message, role = "assistant") {
+    const element = document.createElement("div");
+
+    element.className = `chat-message ${role}`;
+    element.textContent = message;
+
+    chatMessages.appendChild(element);
+
+    chatMessages.scrollTop = chatMessages.scrollHeight;
+
+    return element;
+}
+
+
+function removeWelcomeScreen() {
+    const welcome = document.querySelector(".welcome-message");
+
+    if (welcome) {
+        welcome.remove();
+    }
+}
+
+
+/* =========================================
+   AI GENERATION
+========================================= */
+
+async function generateProject() {
+
+    const prompt = promptInput.value.trim();
+
+    if (prompt.length < 5) {
+        showToast("Please describe your application first.", "error");
+        promptInput.focus();
         return;
     }
 
-    renderCells();
-    setStatus("Cell deleted.");
-}
+    if (isGenerating) return;
 
-function addCell() {
-    createCell();
-    setStatus("New Python cell added.");
-}
+    isGenerating = true;
 
-async function runCell(id) {
-    const cell = cells.find(item => item.id === id);
+    generateButton.disabled = true;
+    generateButton.innerHTML = "Generating...";
+    setAgentStatus("Building application");
+    setStatus("NEXORA is generating your application...");
 
-    if (!cell || cell.status === "running") return;
+    removeWelcomeScreen();
+    addChatMessage(prompt, "user");
 
-    if (!cell.code.trim()) {
-        cell.output = "Write some Python code first.";
-        renderCells();
-        return;
-    }
-
-    cell.status = "running";
-    cell.output = "Executing Python code...";
-    renderCells();
-
-    setStatus("Connecting to Python execution service...");
+    const typing = addChatMessage(
+        "NEXORA is designing your application and generating its files. This may take a little while...",
+        "assistant"
+    );
 
     try {
-        const response = await fetch("/api/run", {
+
+        const response = await fetch(API.generate, {
             method: "POST",
             headers: {
                 "Content-Type": "application/json"
             },
-            body: JSON.stringify({
-                code: cell.code,
-                input: cell.input
-            })
+            body: JSON.stringify({ prompt })
         });
 
         const data = await response.json();
 
         if (!response.ok) {
             throw new Error(
-                data.detail || "Python execution failed."
+                data.detail || "Application generation failed."
             );
         }
 
-        const output = data.output || "";
-        const error = data.error || "";
+        if (!data.success || !data.project || !data.project.files) {
+            throw new Error("NEXORA returned an invalid project.");
+        }
 
-        cell.output = [output, error]
-            .filter(Boolean)
-            .join("\n") ||
-            data.message ||
-            "Execution completed with no output.";
+        project = {
+            id: project.id || "project_" + Date.now(),
+            name: data.project.name || "Untitled Project",
+            description: data.project.description || "",
+            files: {}
+        };
 
-        cell.status = data.success ? "completed" : "error";
+        data.project.files.forEach(file => {
 
-        setStatus(
-            data.success
-                ? "Python execution completed."
-                : "Python execution returned an error."
+            if (
+                file &&
+                typeof file.path === "string" &&
+                typeof file.content === "string"
+            ) {
+                project.files[file.path] = file.content;
+            }
+
+        });
+
+        if (!Object.keys(project.files).length) {
+            throw new Error("The AI did not return usable files.");
+        }
+
+        typing.remove();
+
+        updateProjectName();
+        renderFileTree();
+
+        const fileCount = Object.keys(project.files).length;
+
+        addChatMessage(
+            `Your application "${project.name}" has been generated successfully. I created ${fileCount} files. You can inspect and edit them in the file explorer.`,
+            "assistant"
         );
 
-    } catch (error) {
-        cell.output = "Error: " + error.message;
-        cell.status = "error";
-        setStatus("Execution request failed.");
-    }
+        const firstHTML = Object.keys(project.files).find(
+            path => path.split("/").pop().toLowerCase() === "index.html"
+        );
 
-    renderCells();
+        const firstFile = firstHTML || Object.keys(project.files)[0];
+
+        openFile(firstFile);
+        renderPreview();
+
+        saveStorage();
+
+        showToast("Your application has been generated!");
+        setStatus(`Generation complete · ${fileCount} files created`);
+        setAgentStatus("AI ready");
+
+        promptInput.value = "";
+
+    } catch (error) {
+
+        console.error("NEXORA generation error:", error);
+
+        typing.remove();
+
+        addChatMessage(
+            "I couldn't complete the build: " + error.message,
+            "error"
+        );
+
+        showToast(error.message, "error");
+        setStatus("Generation failed");
+        setAgentStatus("Build failed");
+
+    } finally {
+
+        isGenerating = false;
+        generateButton.disabled = false;
+        generateButton.innerHTML = `
+            <span>✦</span>
+            Build application
+            <span>→</span>
+        `;
+    }
 }
 
-async function runAll() {
-    if (!cells.length) {
-        setStatus("Add a code cell first.");
+
+/* =========================================
+   FILE EXPLORER
+========================================= */
+
+function renderFileTree() {
+
+    fileTree.replaceChildren();
+
+    const paths = Object.keys(project.files).sort();
+
+    if (!paths.length) {
+        const empty = document.createElement("div");
+        empty.className = "empty-files";
+        empty.textContent = "Your project files will appear here.";
+        fileTree.appendChild(empty);
         return;
     }
 
-    for (const cell of [...cells]) {
-        await runCell(cell.id);
+    paths.forEach(path => {
+
+        const button = document.createElement("button");
+
+        button.className = "file-item";
+
+        if (path === activeFile) {
+            button.classList.add("active");
+        }
+
+        const icon = document.createElement("span");
+        icon.className = "file-icon";
+        icon.textContent = "◇";
+
+        const name = document.createElement("span");
+        name.textContent = path;
+
+        name.style.overflow = "hidden";
+        name.style.textOverflow = "ellipsis";
+        name.style.whiteSpace = "nowrap";
+
+        button.append(icon, name);
+
+        button.title = path;
+
+        button.addEventListener("click", () => {
+            openFile(path);
+        });
+
+        fileTree.appendChild(button);
+    });
+}
+
+
+function openFile(path) {
+
+    if (!(path in project.files)) return;
+
+    activeFile = path;
+
+    $("activeFileName").textContent = path;
+    codeEditor.value = project.files[path];
+
+    renderFileTree();
+    switchToCodeView();
+
+    setStatus("Editing " + path);
+}
+
+
+function saveActiveFile() {
+
+    if (!activeFile) {
+        showToast("Select a file first.", "error");
+        return;
     }
 
-    setStatus("All cells processed.");
+    project.files[activeFile] = codeEditor.value;
+
+    renderFileTree();
+    renderPreview();
+    saveStorage();
+
+    showToast("File saved successfully.");
+    setStatus("Saved " + activeFile);
 }
 
-function clearOutputs() {
-    cells.forEach(cell => {
-        cell.output = "";
-        cell.status = "idle";
-    });
 
-    renderCells();
-    setStatus("All outputs cleared.");
+/* =========================================
+   WEB APPLICATION PREVIEW
+========================================= */
+
+function findProjectFile(reference) {
+
+    const clean = reference
+        .split("?")[0]
+        .split("#")[0]
+        .replace(/^\.\//, "")
+        .replace(/^\/+/, "");
+
+    if (project.files[clean] !== undefined) {
+        return project.files[clean];
+    }
+
+    const match = Object.keys(project.files).find(
+        path => path.endsWith("/" + clean) ||
+                path.split("/").pop() === clean
+    );
+
+    return match ? project.files[match] : null;
 }
 
-function saveNotebook() {
-    const notebook = {
-        title: notebookTitle ? notebookTitle.value : "Untitled Notebook",
-        cells,
-        savedAt: new Date().toISOString()
+
+function buildPreviewHTML() {
+
+    const htmlPath = Object.keys(project.files).find(
+        path => path.split("/").pop().toLowerCase() === "index.html"
+    );
+
+    if (!htmlPath) {
+        return null;
+    }
+
+    let html = project.files[htmlPath];
+
+    const basePath = htmlPath.includes("/")
+        ? htmlPath.substring(0, htmlPath.lastIndexOf("/") + 1)
+        : "";
+
+    // Replace local CSS links with embedded styles.
+
+    html = html.replace(
+        /<link\b([^>]*?)href=["']([^"']+\.css(?:\?[^"']*)?)["']([^>]*)>/gi,
+        (original, before, reference, after) => {
+
+            if (/^(https?:|\/\/|data:)/i.test(reference)) {
+                return original;
+            }
+
+            const cssPath = basePath + reference.replace(/^\.\//, "");
+            const css = findProjectFile(cssPath);
+
+            if (css === null) return original;
+
+            return `<style>${css.replace(/<\/style/gi, "<\\/style")}</style>`;
+        }
+    );
+
+    // Replace local JavaScript files with embedded scripts.
+
+    html = html.replace(
+        /<script\b([^>]*?)src=["']([^"']+\.js(?:\?[^"']*)?)["']([^>]*)>\s*<\/script>/gi,
+        (original, before, reference, after) => {
+
+            if (/^(https?:|\/\/|data:)/i.test(reference)) {
+                return original;
+            }
+
+            const jsPath = basePath + reference.replace(/^\.\//, "");
+            const js = findProjectFile(jsPath);
+
+            if (js === null) return original;
+
+            return `<script>${js.replace(/<\/script/gi, "<\\/script")}<\/script>`;
+        }
+    );
+
+    return html;
+}
+
+
+function renderPreview() {
+
+    const html = buildPreviewHTML();
+
+    if (!html) {
+        previewView.replaceChildren();
+
+        const empty = document.createElement("div");
+        empty.className = "preview-empty";
+
+        const heading = document.createElement("h3");
+        heading.textContent = "No web preview available";
+
+        const message = document.createElement("p");
+        message.textContent = "This project does not contain an index.html file. You can still inspect its files in the code editor.";
+
+        empty.append(heading, message);
+        previewView.appendChild(empty);
+
+        return;
+    }
+
+    const frame = document.createElement("iframe");
+
+    frame.className = "preview-frame";
+    frame.title = "NEXORA application preview";
+    frame.setAttribute("sandbox", "allow-scripts allow-forms");
+    frame.srcdoc = html;
+
+    previewView.replaceChildren(frame);
+
+    setStatus("Application preview updated");
+}
+
+
+function openPreviewInNewTab() {
+
+    const html = buildPreviewHTML();
+
+    if (!html) {
+        showToast("No HTML preview is available.", "error");
+        return;
+    }
+
+    const url = URL.createObjectURL(
+        new Blob([html], { type: "text/html" })
+    );
+
+    const tab = window.open(url, "_blank");
+
+    if (!tab) {
+        URL.revokeObjectURL(url);
+        showToast("Allow pop-ups to open the preview.", "error");
+        return;
+    }
+
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+
+
+/* =========================================
+   VIEW SWITCHING
+========================================= */
+
+function switchToPreviewView() {
+
+    previewView.classList.remove("hidden");
+    codeView.classList.add("hidden");
+
+    $("previewTab").classList.add("active");
+    $("codeTab").classList.remove("active");
+}
+
+
+function switchToCodeView() {
+
+    previewView.classList.add("hidden");
+    codeView.classList.remove("hidden");
+
+    $("codeTab").classList.add("active");
+    $("previewTab").classList.remove("active");
+}
+
+
+/* =========================================
+   PROJECT MANAGEMENT
+========================================= */
+
+function saveProject() {
+
+    if (!Object.keys(project.files).length) {
+        showToast("Generate an application before saving.", "error");
+        return;
+    }
+
+    if (saveStorage()) {
+        showToast("Project saved in this browser.");
+    }
+}
+
+
+function newProject() {
+
+    if (
+        Object.keys(project.files).length &&
+        !confirm("Start a new project? Save your current project first.")
+    ) {
+        return;
+    }
+
+    project = {
+        id: null,
+        name: "Untitled Project",
+        description: "",
+        files: {}
     };
 
-    try {
-        localStorage.setItem(
-            "nexora_notebook",
-            JSON.stringify(notebook)
-        );
+    activeFile = null;
 
-        setStatus("Notebook saved successfully.");
-    } catch (error) {
-        setStatus("Could not save notebook: " + error.message);
-    }
+    updateProjectName();
+    renderFileTree();
+
+    chatMessages.replaceChildren();
+
+    const welcome = document.createElement("div");
+    welcome.className = "welcome-message";
+
+    const title = document.createElement("h2");
+    title.textContent = "Ready for your next idea?";
+
+    const message = document.createElement("p");
+    message.textContent = "Describe your application and NEXORA will start building.";
+
+    welcome.append(title, message);
+    chatMessages.appendChild(welcome);
+
+    codeEditor.value = "";
+    $("activeFileName").textContent = "No file selected";
+
+    previewView.innerHTML = `
+        <div class="preview-empty">
+            <div class="preview-empty-icon">◫</div>
+            <h3>Your application preview</h3>
+            <p>Your next application will appear here.</p>
+        </div>
+    `;
+
+    switchToPreviewView();
+
+    setStatus("Ready for a new project");
 }
 
-function loadNotebook() {
+
+function openSavedProjects() {
+
+    const projects = getStorage();
+    const entries = Object.entries(projects);
+
+    if (!entries.length) {
+        showToast("No saved projects found.", "error");
+        return;
+    }
+
+    const names = entries.map(
+        ([id, item], index) => `${index + 1}. ${item.name}`
+    ).join("\n");
+
+    const choice = prompt(
+        "Enter the project number to open:\n\n" + names
+    );
+
+    if (choice === null) return;
+
+    const index = Number(choice) - 1;
+
+    if (!Number.isInteger(index) || index < 0 || index >= entries.length) {
+        showToast("Invalid project selection.", "error");
+        return;
+    }
+
+    const [id, saved] = entries[index];
+
+    project = {
+        id,
+        name: saved.name,
+        description: saved.description || "",
+        files: saved.files || {}
+    };
+
+    activeFile = null;
+
+    updateProjectName();
+    renderFileTree();
+
+    chatMessages.replaceChildren();
+
+    addChatMessage(
+        `Project "${project.name}" loaded successfully.`,
+        "assistant"
+    );
+
+    const firstHTML = Object.keys(project.files).find(
+        path => path.split("/").pop().toLowerCase() === "index.html"
+    );
+
+    const firstFile = firstHTML || Object.keys(project.files)[0];
+
+    if (firstFile) {
+        openFile(firstFile);
+    }
+
+    renderPreview();
+
+    showToast("Project loaded.");
+}
+
+
+/* =========================================
+   ADD FILE
+========================================= */
+
+function addNewFile() {
+
+    const path = prompt(
+        "Enter the new file path (example: index.html or src/app.js):"
+    );
+
+    if (!path) return;
+
+    const clean = path.trim();
+
+    if (
+        clean.includes("..") ||
+        clean.startsWith("/") ||
+        clean.includes("\\") ||
+        clean.includes(":")
+    ) {
+        showToast("Invalid file path.", "error");
+        return;
+    }
+
+    if (project.files[clean] !== undefined) {
+        showToast("That file already exists.", "error");
+        return;
+    }
+
+    project.files[clean] = "";
+
+    renderFileTree();
+    openFile(clean);
+    saveStorage();
+
+    showToast("New file created.");
+}
+
+
+/* =========================================
+   BACKEND HEALTH CHECK
+========================================= */
+
+async function checkConnection() {
+
     try {
-        const saved = localStorage.getItem("nexora_notebook");
 
-        if (!saved) {
-            createCell(
-                'name = input("What is your name? ")\\nprint("Welcome", name)'
-            );
-            return;
-        }
+        const response = await fetch(API.health);
+        const data = await response.json();
 
-        const notebook = JSON.parse(saved);
+        if (!response.ok) throw new Error("Health check failed");
 
-        if (notebookTitle) {
-            notebookTitle.value =
-                notebook.title || "Untitled Notebook";
-        }
-
-        cells = Array.isArray(notebook.cells)
-            ? notebook.cells.map(cell => ({
-                ...cell,
-                input: cell.input || "",
-                inputVisible: false,
-                status: "idle"
-            }))
-            : [];
-
-        nextCellId = Math.max(
-            0,
-            ...cells.map(cell => Number(cell.id) || 0)
-        ) + 1;
-
-        if (cells.length === 0) {
-            createCell();
+        if (data.ai_configured) {
+            $("runtimeStatus").textContent = "Gemini connected";
+            setAgentStatus("AI ready");
         } else {
-            renderCells();
+            $("runtimeStatus").textContent = "AI not configured";
+            setAgentStatus("AI unavailable");
         }
 
-        setStatus("Notebook restored.");
-
     } catch (error) {
-        cells = [];
-        createCell();
-        setStatus("A new notebook was created.");
+
+        console.error(error);
+
+        $("runtimeStatus").textContent = "Connection unavailable";
+        setAgentStatus("Connection error");
     }
 }
 
-// Connect toolbar buttons
-function connectButton(id, callback) {
-    const element = document.getElementById(id);
 
-    if (element) {
-        element.addEventListener("click", callback);
+/* =========================================
+   EVENT LISTENERS
+========================================= */
+
+generateButton.addEventListener("click", generateProject);
+
+promptInput.addEventListener("keydown", event => {
+
+    if (event.key === "Enter" && !event.shiftKey) {
+        event.preventDefault();
+        generateProject();
     }
-}
 
-connectButton("addCell", addCell);
-connectButton("addCellBottom", addCell);
-connectButton("runAll", runAll);
-connectButton("clearAll", clearOutputs);
-connectButton("saveNotebook", saveNotebook);
+});
 
-// Start notebook
-loadNotebook();
+
+document.querySelectorAll(".suggestion-card").forEach(button => {
+
+    button.addEventListener("click", () => {
+
+        promptInput.value = button.dataset.prompt || "";
+        promptInput.focus();
+
+    });
+
+});
+
+
+$("previewTab").addEventListener("click", switchToPreviewView);
+
+$("codeTab").addEventListener("click", switchToCodeView);
+
+$("saveFile").addEventListener("click", saveActiveFile);
+
+$("saveProject").addEventListener("click", saveProject);
+
+$("newProject").addEventListener("click", newProject);
+
+$("openProjects").addEventListener("click", openSavedProjects);
+
+$("addFile").addEventListener("click", addNewFile);
+
+$("refreshPreview").addEventListener("click", () => {
+    renderPreview();
+    showToast("Preview refreshed.");
+});
+
+$("openPreview").addEventListener("click", openPreviewInNewTab);
+
+$("publishProject").addEventListener("click", () => {
+    showToast(
+        "Publishing is coming in the deployment engine upgrade."
+    );
+});
+
+
+/* =========================================
+   INITIALIZATION
+========================================= */
+
+updateProjectName();
+renderFileTree();
+checkConnection();
+
+console.log("NEXORA AI Builder initialized.");
