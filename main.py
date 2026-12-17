@@ -52,7 +52,7 @@ GEMINI_MODEL = os.getenv(
 
 GEMINI_FALLBACK_MODEL = os.getenv(
     "GEMINI_FALLBACK_MODEL",
-    "gemini-2.5-flash"
+    "gemini-3.5-flash-lite"
 )
 
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
@@ -65,15 +65,12 @@ ALLOWED_IMAGE_TYPES = {
     "image/webp"
 }
 
-# Basic publishing rate limit.
-# Authentication should be added before opening publishing
-# to a large public user base.
 publish_requests = {}
 
 app = FastAPI(
     title="NEXORA AI BUILDER",
     description="AI-powered application creation platform",
-    version="3.2.0"
+    version="3.3.0"
 )
 
 app.mount(
@@ -303,11 +300,6 @@ async def generate_with_fallback(client, contents, config):
 
                     delay = 2 ** attempt
 
-                    logger.info(
-                        "Retrying Gemini in %s seconds",
-                        delay
-                    )
-
                     await asyncio.sleep(delay)
 
                 else:
@@ -436,7 +428,7 @@ def decode_reference_image(request):
 
 
 # ==========================================
-# CLOUDFLARE PUBLISHING HELPERS
+# CLOUDFLARE HELPERS
 # ==========================================
 
 def get_cloudflare_credentials():
@@ -498,13 +490,17 @@ def make_pages_project_name(name, project_id=None):
 
 def get_asset_hash(file_path, content):
 
-    extension = PurePosixPath(file_path).suffix.lower().lstrip(".")
+    extension = (
+        PurePosixPath(file_path)
+        .suffix.lower()
+        .lstrip(".")
+    )
 
     encoded_content = base64.b64encode(content)
 
-    # A 32-character lowercase hexadecimal content key.
-    # Cloudflare accepts this format for Pages manifests.
-    hash_input = encoded_content + extension.encode("utf-8")
+    hash_input = (
+        encoded_content + extension.encode("utf-8")
+    )
 
     return hashlib.blake2s(
         hash_input,
@@ -527,6 +523,12 @@ async def cloudflare_json_request(
     **kwargs
 ):
 
+    logger.info(
+        "Cloudflare request: method=%s endpoint=%s",
+        method,
+        url.replace(CLOUDFLARE_API_BASE, "")
+    )
+
     try:
 
         response = await client.request(
@@ -545,6 +547,8 @@ async def cloudflare_json_request(
 
     except httpx.RequestError:
 
+        logger.exception("Cloudflare connection error")
+
         raise HTTPException(
             status_code=502,
             detail="Could not connect to Cloudflare."
@@ -555,6 +559,11 @@ async def cloudflare_json_request(
 
     except ValueError:
 
+        logger.error(
+            "Cloudflare returned non-JSON response: status=%s",
+            response.status_code
+        )
+
         raise HTTPException(
             status_code=502,
             detail="Cloudflare returned an invalid response."
@@ -563,9 +572,11 @@ async def cloudflare_json_request(
     if response.status_code >= 400 or not data.get("success"):
 
         logger.error(
-            "Cloudflare API error: status=%s response=%s",
+            "Cloudflare API error: method=%s endpoint=%s status=%s response=%s",
+            method,
+            url.replace(CLOUDFLARE_API_BASE, ""),
             response.status_code,
-            json.dumps(data)[:2000]
+            json.dumps(data)[:3000]
         )
 
         raise HTTPException(
@@ -636,6 +647,12 @@ async def get_or_create_pages_project(
             data = response.json()
         except ValueError:
             data = {}
+
+        logger.error(
+            "Cloudflare project lookup failed: status=%s response=%s",
+            response.status_code,
+            json.dumps(data)[:2000]
+        )
 
         raise HTTPException(
             status_code=502,
@@ -935,7 +952,6 @@ async def publish_project(
             detail=str(error)
         )
 
-    # Cloudflare Pages needs a root index.html.
     if not any(
         file.path == "index.html"
         for file in request.files
@@ -967,7 +983,7 @@ async def publish_project(
         ) as client:
 
             # ----------------------------------
-            # 1. CREATE OR FIND CLOUDFLARE PROJECT
+            # 1. CREATE OR FIND PROJECT
             # ----------------------------------
 
             project_result = await get_or_create_pages_project(
@@ -978,7 +994,7 @@ async def publish_project(
             )
 
             # ----------------------------------
-            # 2. REQUEST SHORT-LIVED UPLOAD TOKEN
+            # 2. REQUEST UPLOAD TOKEN
             # ----------------------------------
 
             upload_token_url = (
@@ -1026,7 +1042,8 @@ async def publish_project(
                 "_redirects",
                 "_routes.json",
                 "_worker.js",
-                "_worker.bundle"
+                "_worker.bundle",
+                "functions-filepath-routing-config.json"
             }
 
             for file in request.files:
@@ -1034,8 +1051,6 @@ async def publish_project(
                 file_path = file.path
                 content = file.content.encode("utf-8")
 
-                # Cloudflare expects these configuration
-                # files as multipart file parts.
                 if file_path in special_files:
 
                     deployment_files.append((
@@ -1122,34 +1137,59 @@ async def publish_project(
                 f"{project_name}/deployments"
             )
 
-            form_data = {
-                "manifest": json.dumps(
-                    manifest,
-                    separators=(",", ":")
-                ),
-                "branch": "main",
-                "commit_message": (
-                    "Published with NEXORA AI BUILDER"
-                )
-            }
+            manifest_text = json.dumps(
+                manifest,
+                separators=(",", ":")
+            )
 
-            multipart_files = [
+            # IMPORTANT:
+            # Every normal field is supplied as a multipart
+            # field with no filename. This forces HTTPX to
+            # send multipart/form-data even when there are
+            # no special configuration files.
+
+            multipart_fields = [
+                (
+                    "manifest",
+                    (
+                        None,
+                        manifest_text,
+                        "text/plain"
+                    )
+                ),
+                (
+                    "branch",
+                    (
+                        None,
+                        "main"
+                    )
+                ),
+                (
+                    "commit_message",
+                    (
+                        None,
+                        "Published with NEXORA AI BUILDER"
+                    )
+                )
+            ]
+
+            # Add special Cloudflare files as actual file parts.
+            multipart_fields.extend(
                 item[1]
                 for item in deployment_files
-            ]
+            )
 
             deployment_result = await cloudflare_json_request(
                 client,
                 "POST",
                 deployment_url,
                 api_headers,
-                data=form_data,
-                files=(
-                    multipart_files
-                    if multipart_files
-                    else None
-                )
+                files=multipart_fields
             )
+
+            # ----------------------------------
+            # 6. RETURN LIVE URL
+            # ----------------------------------
 
             deployment = deployment_result.get(
                 "result",
@@ -1180,14 +1220,18 @@ async def publish_project(
                 )
 
             logger.info(
-                "Cloudflare deployment created: project=%s url=%s",
+                "Cloudflare deployment created: project=%s url=%s status=%s",
                 project_name,
-                deployment_live_url
+                deployment_live_url,
+                deployment_status
             )
 
             return {
                 "success": True,
-                "message": "Your application was submitted to Cloudflare Pages.",
+                "message": (
+                    "Your application was submitted "
+                    "to Cloudflare Pages."
+                ),
                 "project_name": project_name,
                 "deployment_id": deployment.get("id"),
                 "deployment_status": deployment_status,
@@ -1209,7 +1253,7 @@ async def publish_project(
             status_code=502,
             detail=(
                 "Publishing failed. Check the Render logs "
-                "for the Cloudflare error."
+                "for the exact Cloudflare endpoint error."
             )
         )
 
@@ -1372,7 +1416,7 @@ async def health():
     return {
         "status": "online",
         "application": "NEXORA AI BUILDER",
-        "version": "3.2.0",
+        "version": "3.3.0",
         "ai_engine": "Gemini",
         "ai_configured": bool(
             os.getenv("GEMINI_API_KEY")
@@ -1402,7 +1446,7 @@ async def info():
 
     return {
         "name": "NEXORA AI BUILDER",
-        "version": "3.2.0",
+        "version": "3.3.0",
         "features": [
             "AI application generation",
             "Screenshot-to-website generation",
