@@ -1,4 +1,4 @@
-
+import asyncio
 import os
 import json
 import logging
@@ -32,6 +32,11 @@ ONLINECOMPILER_URL = (
 GEMINI_MODEL = os.getenv(
     "GEMINI_MODEL",
     "gemini-3.8-flash"
+)
+
+GEMINI_FALLBACK_MODEL = os.getenv(
+    "GEMINI_FALLBACK_MODEL",
+    "gemini-2.5-flash"
 )
 
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
@@ -160,7 +165,64 @@ IMPORTANT:
 # ==========================================
 # SHARED HELPERS
 # ==========================================
+async def generate_with_fallback(client, contents, config):
 
+    models = list(dict.fromkeys([
+        GEMINI_MODEL,
+        GEMINI_FALLBACK_MODEL
+    ]))
+
+    last_error = None
+
+    for model in models:
+        for attempt in range(3):
+
+            try:
+                logger.info(
+                    "Trying Gemini model %s (attempt %s)",
+                    model,
+                    attempt + 1
+                )
+
+                return await client.models.generate_content(
+                    model=model,
+                    contents=contents,
+                    config=config
+                )
+
+            except Exception as error:
+
+                last_error = error
+
+                error_text = str(error).lower()
+
+                temporary_error = (
+                    "503" in error_text
+                    or "429" in error_text
+                    or "unavailable" in error_text
+                    or "resource_exhausted" in error_text
+                    or "rate limit" in error_text
+                )
+
+                if not temporary_error:
+                    raise
+
+                logger.warning(
+                    "Temporary Gemini error on %s: %s",
+                    model,
+                    error
+                )
+
+                if attempt < 2:
+                    await asyncio.sleep(2 ** attempt)
+
+                else:
+                    logger.warning(
+                        "Switching away from Gemini model %s",
+                        model
+                    )
+
+    raise last_error
 def get_client():
     api_key = os.getenv("GEMINI_API_KEY")
 
