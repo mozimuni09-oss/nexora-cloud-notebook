@@ -1098,3 +1098,29 @@ textarea:focus-visible {
     }
 
 }
+.upload-image-button {
+    width: 38px;
+    height: 38px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border: 1px solid #263650;
+    border-radius: 10px;
+    background: #18243a;
+    color: #edf2ff;
+    font-size: 25px;
+    font-weight: 400;
+    cursor: pointer;
+    transition: 0.2s ease;
+}
+
+.upload-image-button:hover {
+    background: #263650;
+    border-color: #7587ff;
+    color: #ffffff;
+}
+
+.upload-image-button:focus-visible {
+    outline: 2px solid #7587ff;
+    outline-offset: 2px;
+}
