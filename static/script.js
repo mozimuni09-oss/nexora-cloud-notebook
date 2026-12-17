@@ -44,6 +44,7 @@ const globalStatus = $("globalStatus");
 ========================================= */
 
 function showToast(message, type = "success") {
+
     const container = $("toastContainer");
 
     if (!container) return;
@@ -59,6 +60,7 @@ function showToast(message, type = "success") {
 
 
 function setStatus(message) {
+
     if (globalStatus) {
         globalStatus.textContent = message;
     }
@@ -66,6 +68,7 @@ function setStatus(message) {
 
 
 function escapeHTML(value) {
+
     return String(value).replace(/[&<>"']/g, char => ({
         "&": "&amp;",
         "<": "&lt;",
@@ -77,6 +80,7 @@ function escapeHTML(value) {
 
 
 function setAgentStatus(message) {
+
     const element = $("agentStatus");
 
     if (element) {
@@ -89,6 +93,7 @@ function setAgentStatus(message) {
 
 
 function getStorage() {
+
     try {
         return JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}");
     } catch {
@@ -98,7 +103,9 @@ function getStorage() {
 
 
 function saveStorage() {
+
     try {
+
         const projects = getStorage();
 
         if (!project.id) {
@@ -118,14 +125,21 @@ function saveStorage() {
         return true;
 
     } catch (error) {
+
         console.error(error);
-        showToast("Could not save project. Browser storage may be full.", "error");
+
+        showToast(
+            "Could not save project. Browser storage may be full.",
+            "error"
+        );
+
         return false;
     }
 }
 
 
 function updateProjectName() {
+
     $("projectName").textContent = project.name;
 }
 
@@ -135,6 +149,7 @@ function updateProjectName() {
 ========================================= */
 
 function addChatMessage(message, role = "assistant") {
+
     const element = document.createElement("div");
 
     element.className = `chat-message ${role}`;
@@ -149,6 +164,7 @@ function addChatMessage(message, role = "assistant") {
 
 
 function removeWelcomeScreen() {
+
     const welcome = document.querySelector(".welcome-message");
 
     if (welcome) {
@@ -176,7 +192,8 @@ async function generateProject() {
     isGenerating = true;
 
     generateButton.disabled = true;
-    generateButton.innerHTML = "Generating...";
+    generateButton.textContent = "Generating...";
+
     setAgentStatus("Building application");
     setStatus("NEXORA is generating your application...");
 
@@ -257,6 +274,7 @@ async function generateProject() {
         saveStorage();
 
         showToast("Your application has been generated!");
+
         setStatus(`Generation complete · ${fileCount} files created`);
         setAgentStatus("AI ready");
 
@@ -274,6 +292,7 @@ async function generateProject() {
         );
 
         showToast(error.message, "error");
+
         setStatus("Generation failed");
         setAgentStatus("Build failed");
 
@@ -281,13 +300,11 @@ async function generateProject() {
 
         isGenerating = false;
         generateButton.disabled = false;
-        generateButton.innerHTML = `
-            <span>✦</span>
-            Build application
-            <span>→</span>
-        `;
+
+        updateBuildButton();
     }
 }
+
 
 /* =========================================
    AI PROJECT EDITING
@@ -310,12 +327,13 @@ async function editProject() {
 
     if (isGenerating) return;
 
-    // Preserve any unsaved changes in the active editor.
+    // Preserve unsaved changes in the active editor.
     if (activeFile && codeEditor) {
         project.files[activeFile] = codeEditor.value;
     }
 
     isGenerating = true;
+
     generateButton.disabled = true;
     generateButton.textContent = "Editing...";
 
@@ -370,8 +388,10 @@ async function editProject() {
                 typeof file.path === "string" &&
                 typeof file.content === "string"
             ) {
-                // Merge changes without deleting untouched files.
+
+                // Preserve files that the AI did not change.
                 project.files[file.path] = file.content;
+
                 updatedCount++;
             }
 
@@ -417,6 +437,7 @@ async function editProject() {
         );
 
         showToast(error.message, "error");
+
         setStatus("Editing failed");
         setAgentStatus("Edit failed");
 
@@ -426,7 +447,6 @@ async function editProject() {
         generateButton.disabled = false;
 
         updateBuildButton();
-
     }
 }
 
@@ -442,10 +462,14 @@ function renderFileTree() {
     const paths = Object.keys(project.files).sort();
 
     if (!paths.length) {
+
         const empty = document.createElement("div");
+
         empty.className = "empty-files";
         empty.textContent = "Your project files will appear here.";
+
         fileTree.appendChild(empty);
+
         return;
     }
 
@@ -460,10 +484,12 @@ function renderFileTree() {
         }
 
         const icon = document.createElement("span");
+
         icon.className = "file-icon";
         icon.textContent = "◇";
 
         const name = document.createElement("span");
+
         name.textContent = path;
 
         name.style.overflow = "hidden";
@@ -513,6 +539,7 @@ function saveActiveFile() {
     saveStorage();
 
     showToast("File saved successfully.");
+
     setStatus("Saved " + activeFile);
 }
 
@@ -534,8 +561,9 @@ function findProjectFile(reference) {
     }
 
     const match = Object.keys(project.files).find(
-        path => path.endsWith("/" + clean) ||
-                path.split("/").pop() === clean
+        path =>
+            path.endsWith("/" + clean) ||
+            path.split("/").pop() === clean
     );
 
     return match ? project.files[match] : null;
@@ -605,6 +633,7 @@ function renderPreview() {
     const html = buildPreviewHTML();
 
     if (!html) {
+
         previewView.replaceChildren();
 
         const empty = document.createElement("div");
@@ -614,7 +643,9 @@ function renderPreview() {
         heading.textContent = "No web preview available";
 
         const message = document.createElement("p");
-        message.textContent = "This project does not contain an index.html file. You can still inspect its files in the code editor.";
+
+        message.textContent =
+            "This project does not contain an index.html file. You can still inspect its files in the code editor.";
 
         empty.append(heading, message);
         previewView.appendChild(empty);
@@ -626,7 +657,9 @@ function renderPreview() {
 
     frame.className = "preview-frame";
     frame.title = "NEXORA application preview";
+
     frame.setAttribute("sandbox", "allow-scripts allow-forms");
+
     frame.srcdoc = html;
 
     previewView.replaceChildren(frame);
@@ -651,8 +684,11 @@ function openPreviewInNewTab() {
     const tab = window.open(url, "_blank");
 
     if (!tab) {
+
         URL.revokeObjectURL(url);
+
         showToast("Allow pop-ups to open the preview.", "error");
+
         return;
     }
 
@@ -731,12 +767,15 @@ function newProject() {
     title.textContent = "Ready for your next idea?";
 
     const message = document.createElement("p");
-    message.textContent = "Describe your application and NEXORA will start building.";
+
+    message.textContent =
+        "Describe your application and NEXORA will start building.";
 
     welcome.append(title, message);
     chatMessages.appendChild(welcome);
 
     codeEditor.value = "";
+
     $("activeFileName").textContent = "No file selected";
 
     previewView.innerHTML = `
@@ -775,7 +814,11 @@ function openSavedProjects() {
 
     const index = Number(choice) - 1;
 
-    if (!Number.isInteger(index) || index < 0 || index >= entries.length) {
+    if (
+        !Number.isInteger(index) ||
+        index < 0 ||
+        index >= entries.length
+    ) {
         showToast("Invalid project selection.", "error");
         return;
     }
@@ -867,12 +910,17 @@ async function checkConnection() {
         const response = await fetch(API.health);
         const data = await response.json();
 
-        if (!response.ok) throw new Error("Health check failed");
+        if (!response.ok) {
+            throw new Error("Health check failed");
+        }
 
         if (data.ai_configured) {
+
             $("runtimeStatus").textContent = "Gemini connected";
             setAgentStatus("AI ready");
+
         } else {
+
             $("runtimeStatus").textContent = "AI not configured";
             setAgentStatus("AI unavailable");
         }
@@ -885,6 +933,7 @@ async function checkConnection() {
         setAgentStatus("Connection error");
     }
 }
+
 
 /* =========================================
    SCREENSHOT UPLOAD
@@ -917,14 +966,23 @@ if (uploadButton && imageInput) {
         ];
 
         if (!allowedTypes.includes(file.type)) {
-            showToast("Please select a PNG, JPG or WebP image.", "error");
+
+            showToast(
+                "Please select a PNG, JPG or WebP image.",
+                "error"
+            );
+
             imageInput.value = "";
+
             return;
         }
 
         if (file.size > 5 * 1024 * 1024) {
+
             showToast("Image must be smaller than 5 MB.", "error");
+
             imageInput.value = "";
+
             return;
         }
 
@@ -935,8 +993,8 @@ if (uploadButton && imageInput) {
 
         showToast("Screenshot selected successfully.");
     });
-
 }
+
 
 if (removeImageButton && imageInput) {
 
@@ -949,14 +1007,12 @@ if (removeImageButton && imageInput) {
         selectedImageName.textContent = "";
 
         showToast("Screenshot removed.");
-
     });
-
 }
 
 
 /* =========================================
-   EVENT LISTENERS
+   BUILD BUTTON AND AI MODE
 ========================================= */
 
 function updateBuildButton() {
@@ -964,11 +1020,19 @@ function updateBuildButton() {
     const mode = $("aiMode").value;
 
     if (mode === "edit") {
-        generateButton.innerHTML = "<span>✦</span> Edit application <span>→</span>";
+
+        generateButton.innerHTML =
+            "<span>✦</span> Edit application <span>→</span>";
+
     } else {
-        generateButton.innerHTML = "<span>✦</span> Build application <span>→</span>";
+
+        generateButton.innerHTML =
+            "<span>✦</span> Build application <span>→</span>";
     }
 }
+
+
+// Main AI button.
 
 generateButton.addEventListener("click", () => {
 
@@ -980,31 +1044,51 @@ generateButton.addEventListener("click", () => {
 
 });
 
+
+// Update the button when the user changes modes.
+
 $("aiMode").addEventListener("change", updateBuildButton);
 
 updateBuildButton();
 
+
+/* =========================================
+   PROMPT KEYBOARD SHORTCUT
+========================================= */
+
 promptInput.addEventListener("keydown", event => {
 
     if (event.key === "Enter" && !event.shiftKey) {
-        event.preventDefault();
-        generateProject();
-    }
 
+        event.preventDefault();
+
+        if ($("aiMode").value === "edit") {
+            editProject();
+        } else {
+            generateProject();
+        }
+    }
 });
 
+
+/* =========================================
+   SUGGESTION CARDS
+========================================= */
 
 document.querySelectorAll(".suggestion-card").forEach(button => {
 
     button.addEventListener("click", () => {
 
         promptInput.value = button.dataset.prompt || "";
+
         promptInput.focus();
-
     });
-
 });
 
+
+/* =========================================
+   WORKSPACE EVENT LISTENERS
+========================================= */
 
 $("previewTab").addEventListener("click", switchToPreviewView);
 
@@ -1020,14 +1104,20 @@ $("openProjects").addEventListener("click", openSavedProjects);
 
 $("addFile").addEventListener("click", addNewFile);
 
+
 $("refreshPreview").addEventListener("click", () => {
+
     renderPreview();
+
     showToast("Preview refreshed.");
 });
 
+
 $("openPreview").addEventListener("click", openPreviewInNewTab);
 
+
 $("publishProject").addEventListener("click", () => {
+
     showToast(
         "Publishing is coming in the deployment engine upgrade."
     );
@@ -1039,7 +1129,9 @@ $("publishProject").addEventListener("click", () => {
 ========================================= */
 
 updateProjectName();
+
 renderFileTree();
+
 checkConnection();
 
 console.log("NEXORA AI Builder initialized.");
