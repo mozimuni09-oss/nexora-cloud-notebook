@@ -7,6 +7,7 @@
 const API = {
     generate: "/api/ai/generate",
     edit: "/api/ai/edit",
+    publish: "/api/publish",
     health: "/api/health"
 };
 
@@ -21,6 +22,7 @@ let project = {
 
 let activeFile = null;
 let isGenerating = false;
+let isPublishing = false;
 
 /* =========================================
    ELEMENTS
@@ -120,7 +122,8 @@ function saveStorage() {
 }
 
 function updateProjectName() {
-    $("projectName").textContent = project.name;
+    const element = $("projectName");
+    if (element) element.textContent = project.name;
 }
 
 /* =========================================
@@ -137,7 +140,6 @@ function hasApplication() {
 
 function updateBuildButton() {
     if (!generateButton) return;
-
     if (isGenerating) return;
 
     if (hasApplication()) {
@@ -164,6 +166,8 @@ async function submitPrompt() {
 ========================================= */
 
 function addChatMessage(message, role = "assistant") {
+    if (!chatMessages) return null;
+
     const element = document.createElement("div");
 
     element.className = `chat-message ${role}`;
@@ -215,12 +219,22 @@ async function generateProject() {
     );
 
     try {
+        const requestBody = { prompt };
+
+        // Include the selected screenshot when available.
+        if (referenceImageFile) {
+            const imageBase64 = await fileToBase64(referenceImageFile);
+
+            requestBody.image_base64 = imageBase64;
+            requestBody.image_mime_type = referenceImageFile.type;
+        }
+
         const response = await fetch(API.generate, {
             method: "POST",
             headers: {
                 "Content-Type": "application/json"
             },
-            body: JSON.stringify({ prompt })
+            body: JSON.stringify(requestBody)
         });
 
         const data = await response.json();
@@ -288,10 +302,16 @@ async function generateProject() {
 
         promptInput.value = "";
 
+        referenceImageFile = null;
+
+        if (imageInput) imageInput.value = "";
+        if (selectedImage) selectedImage.classList.add("hidden");
+        if (selectedImageName) selectedImageName.textContent = "";
+
     } catch (error) {
         console.error("NEXORA generation error:", error);
 
-        typing.remove();
+        if (typing) typing.remove();
 
         addChatMessage(
             "I couldn't complete the build: " + error.message,
@@ -308,6 +328,34 @@ async function generateProject() {
         generateButton.disabled = false;
         updateBuildButton();
     }
+}
+
+/* =========================================
+   SCREENSHOT CONVERSION
+========================================= */
+
+function fileToBase64(file) {
+    return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+
+        reader.onload = () => {
+            const result = String(reader.result || "");
+            const commaIndex = result.indexOf(",");
+
+            if (commaIndex === -1) {
+                reject(new Error("Could not read screenshot."));
+                return;
+            }
+
+            resolve(result.substring(commaIndex + 1));
+        };
+
+        reader.onerror = () => {
+            reject(new Error("Could not read screenshot."));
+        };
+
+        reader.readAsDataURL(file);
+    });
 }
 
 /* =========================================
@@ -330,7 +378,6 @@ async function editProject() {
 
     if (isGenerating) return;
 
-    // Preserve unsaved editor changes.
     if (activeFile && codeEditor) {
         project.files[activeFile] = codeEditor.value;
     }
@@ -562,7 +609,6 @@ function buildPreviewHTML() {
         ? htmlPath.substring(0, htmlPath.lastIndexOf("/") + 1)
         : "";
 
-    // Embed local CSS files.
     html = html.replace(
         /<link\b([^>]*?)href=["']([^"']+\.css(?:\?[^"']*)?)["']([^>]*)>/gi,
         (original, before, reference, after) => {
@@ -579,7 +625,6 @@ function buildPreviewHTML() {
         }
     );
 
-    // Embed local JavaScript files.
     html = html.replace(
         /<script\b([^>]*?)src=["']([^"']+\.js(?:\?[^"']*)?)["']([^>]*)>\s*<\/script>/gi,
         (original, before, reference, after) => {
@@ -854,6 +899,145 @@ function addNewFile() {
 }
 
 /* =========================================
+   CLOUDFLARE PUBLISHING
+========================================= */
+
+async function publishProject() {
+    if (isPublishing) return;
+
+    if (!hasApplication()) {
+        showToast("Build an application before publishing.", "error");
+        return;
+    }
+
+    // Preserve unsaved editor changes.
+    if (activeFile && codeEditor) {
+        project.files[activeFile] = codeEditor.value;
+    }
+
+    // Cloudflare Pages requires a root index.html.
+    if (typeof project.files["index.html"] !== "string") {
+        showToast(
+            "Your application needs a root index.html file before publishing.",
+            "error"
+        );
+        return;
+    }
+
+    isPublishing = true;
+
+    const publishButton = $("publishProject");
+
+    if (publishButton) {
+        publishButton.disabled = true;
+        publishButton.textContent = "Publishing...";
+    }
+
+    setAgentStatus("Publishing application");
+    setStatus("Uploading your application to Cloudflare Pages...");
+
+    const message = addChatMessage(
+        "NEXORA is preparing your application for public deployment...",
+        "assistant"
+    );
+
+    try {
+        saveStorage();
+
+        const files = Object.entries(project.files).map(
+            ([path, content]) => ({
+                path,
+                content
+            })
+        );
+
+        const response = await fetch(API.publish, {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/json"
+            },
+            body: JSON.stringify({
+                name: project.name,
+                project_id: project.id,
+                files
+            })
+        });
+
+        const data = await response.json();
+
+        if (!response.ok) {
+            throw new Error(
+                data.detail || "Cloudflare publishing failed."
+            );
+        }
+
+        if (!data.success || !data.url) {
+            throw new Error(
+                "Cloudflare did not return a public application URL."
+            );
+        }
+
+        if (message) message.remove();
+
+        const resultMessage = addChatMessage(
+            `Your application "${project.name}" has been submitted to Cloudflare Pages.\n\nPublic URL: ${data.url}\n\nDeployment status: ${data.deployment_status || "Submitted"}\n\nYou can open your published application using the link below.`,
+            "assistant"
+        );
+
+        if (resultMessage) {
+            const link = document.createElement("a");
+
+            link.href = data.url;
+            link.target = "_blank";
+            link.rel = "noopener noreferrer";
+            link.textContent = "Open published application";
+
+            link.style.display = "inline-block";
+            link.style.marginTop = "10px";
+            link.style.color = "#7587ff";
+            link.style.fontWeight = "600";
+
+            resultMessage.appendChild(document.createElement("br"));
+            resultMessage.appendChild(link);
+        }
+
+        showToast("Deployment submitted successfully!");
+
+        setStatus("Publishing submitted · " + data.url);
+        setAgentStatus("Deployment submitted");
+
+        // Keep the returned URL available on the project.
+        project.publishedUrl = data.url;
+        project.deploymentId = data.deployment_id || null;
+
+        saveStorage();
+
+    } catch (error) {
+        console.error("NEXORA publishing error:", error);
+
+        if (message) message.remove();
+
+        addChatMessage(
+            "I couldn't publish your application: " + error.message,
+            "error"
+        );
+
+        showToast(error.message, "error");
+
+        setStatus("Publishing failed");
+        setAgentStatus("Publishing failed");
+
+    } finally {
+        isPublishing = false;
+
+        if (publishButton) {
+            publishButton.disabled = false;
+            publishButton.textContent = "Publish";
+        }
+    }
+}
+
+/* =========================================
    BACKEND HEALTH CHECK
 ========================================= */
 
@@ -866,18 +1050,27 @@ async function checkConnection() {
             throw new Error("Health check failed");
         }
 
-        if (data.ai_configured) {
-            $("runtimeStatus").textContent = "Gemini connected";
-            setAgentStatus("AI ready");
-        } else {
-            $("runtimeStatus").textContent = "AI not configured";
-            setAgentStatus("AI unavailable");
+        if ($("runtimeStatus")) {
+            if (data.ai_configured) {
+                $("runtimeStatus").textContent = "Gemini connected";
+                setAgentStatus("AI ready");
+            } else {
+                $("runtimeStatus").textContent = "AI not configured";
+                setAgentStatus("AI unavailable");
+            }
+        }
+
+        if (!data.publishing_configured) {
+            console.warn("Cloudflare publishing is not configured.");
         }
 
     } catch (error) {
         console.error(error);
 
-        $("runtimeStatus").textContent = "Connection unavailable";
+        if ($("runtimeStatus")) {
+            $("runtimeStatus").textContent = "Connection unavailable";
+        }
+
         setAgentStatus("Connection error");
     }
 }
@@ -928,8 +1121,13 @@ if (uploadButton && imageInput) {
 
         referenceImageFile = file;
 
-        selectedImageName.textContent = file.name;
-        selectedImage.classList.remove("hidden");
+        if (selectedImageName) {
+            selectedImageName.textContent = file.name;
+        }
+
+        if (selectedImage) {
+            selectedImage.classList.remove("hidden");
+        }
 
         showToast("Screenshot selected successfully.");
     });
@@ -940,8 +1138,13 @@ if (removeImageButton && imageInput) {
         referenceImageFile = null;
         imageInput.value = "";
 
-        selectedImage.classList.add("hidden");
-        selectedImageName.textContent = "";
+        if (selectedImage) {
+            selectedImage.classList.add("hidden");
+        }
+
+        if (selectedImageName) {
+            selectedImageName.textContent = "";
+        }
 
         showToast("Screenshot removed.");
     });
@@ -951,21 +1154,22 @@ if (removeImageButton && imageInput) {
    MAIN BUILD / EDIT BUTTON
 ========================================= */
 
-generateButton.addEventListener("click", submitPrompt);
+if (generateButton) {
+    generateButton.addEventListener("click", submitPrompt);
+}
 
 /* =========================================
    PROMPT KEYBOARD SHORTCUT
 ========================================= */
 
-// Enter submits the prompt.
-// Shift + Enter creates a new line.
-
-promptInput.addEventListener("keydown", event => {
-    if (event.key === "Enter" && !event.shiftKey) {
-        event.preventDefault();
-        submitPrompt();
-    }
-});
+if (promptInput) {
+    promptInput.addEventListener("keydown", event => {
+        if (event.key === "Enter" && !event.shiftKey) {
+            event.preventDefault();
+            submitPrompt();
+        }
+    });
+}
 
 /* =========================================
    SUGGESTION CARDS
@@ -982,29 +1186,52 @@ document.querySelectorAll(".suggestion-card").forEach(button => {
    WORKSPACE EVENT LISTENERS
 ========================================= */
 
-$("previewTab").addEventListener("click", switchToPreviewView);
-$("codeTab").addEventListener("click", switchToCodeView);
+if ($("previewTab")) {
+    $("previewTab").addEventListener("click", switchToPreviewView);
+}
 
-$("saveFile").addEventListener("click", saveActiveFile);
-$("saveProject").addEventListener("click", saveProject);
+if ($("codeTab")) {
+    $("codeTab").addEventListener("click", switchToCodeView);
+}
 
-$("newProject").addEventListener("click", newProject);
-$("openProjects").addEventListener("click", openSavedProjects);
+if ($("saveFile")) {
+    $("saveFile").addEventListener("click", saveActiveFile);
+}
 
-$("addFile").addEventListener("click", addNewFile);
+if ($("saveProject")) {
+    $("saveProject").addEventListener("click", saveProject);
+}
 
-$("refreshPreview").addEventListener("click", () => {
-    renderPreview();
-    showToast("Preview refreshed.");
-});
+if ($("newProject")) {
+    $("newProject").addEventListener("click", newProject);
+}
 
-$("openPreview").addEventListener("click", openPreviewInNewTab);
+if ($("openProjects")) {
+    $("openProjects").addEventListener("click", openSavedProjects);
+}
 
-$("publishProject").addEventListener("click", () => {
-    showToast(
-        "Publishing is coming in the deployment engine upgrade."
-    );
-});
+if ($("addFile")) {
+    $("addFile").addEventListener("click", addNewFile);
+}
+
+if ($("refreshPreview")) {
+    $("refreshPreview").addEventListener("click", () => {
+        renderPreview();
+        showToast("Preview refreshed.");
+    });
+}
+
+if ($("openPreview")) {
+    $("openPreview").addEventListener("click", openPreviewInNewTab);
+}
+
+/* =========================================
+   PUBLISH BUTTON
+========================================= */
+
+if ($("publishProject")) {
+    $("publishProject").addEventListener("click", publishProject);
+}
 
 /* =========================================
    INITIALIZATION
