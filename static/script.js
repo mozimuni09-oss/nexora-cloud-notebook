@@ -6,6 +6,7 @@
 
 const API = {
     generate: "/api/ai/generate",
+    edit: "/api/ai/edit",
     health: "/api/health"
 };
 
