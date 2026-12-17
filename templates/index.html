@@ -1,292 +1,35 @@
+<!-- SCREENSHOT UPLOAD -->
+<div class="upload-area">
 
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <input
+        type="file"
+        id="referenceImage"
+        accept="image/png,image/jpeg,image/webp"
+        hidden
+    >
 
-    <title>NEXORA AI Builder</title>
+    <button
+        type="button"
+        id="uploadImage"
+        class="upload-image-button"
+        title="Upload screenshot"
+        aria-label="Upload screenshot"
+    >
+        +
+    </button>
 
-    <meta name="theme-color" content="#090b12">
-    <meta name="description" content="Build complete applications with AI using NEXORA.">
+    <div id="selectedImage" class="selected-image hidden">
+        <img id="selectedImagePreview" alt="Selected screenshot">
 
-    <link rel="stylesheet" href="/static/style.css">
-</head>
+        <span id="selectedImageName"></span>
 
-<body>
+        <button
+            type="button"
+            id="removeImage"
+            title="Remove image"
+        >
+            ×
+        </button>
+    </div>
 
-<div class="app-shell">
-
-    <!-- TOP NAVIGATION -->
-    <header class="topbar">
-        <div class="brand">
-            <div class="brand-icon">✦</div>
-            <div class="brand-name">
-                NEXORA
-                <span>AI BUILDER</span>
-            </div>
-        </div>
-
-        <div class="project-heading">
-            <span class="project-indicator"></span>
-            <span id="projectName">Untitled Project</span>
-        </div>
-
-        <div class="top-actions">
-            <span class="connection-status">
-                <span class="status-dot"></span>
-                <span>AI Connected</span>
-            </span>
-
-            <button id="saveProject" class="secondary-button">Save project</button>
-            <button id="publishProject" class="primary-button">Publish</button>
-        </div>
-    </header>
-
-    <!-- MAIN WORKSPACE -->
-    <main class="builder-workspace">
-
-        <!-- LEFT SIDEBAR -->
-        <aside class="sidebar">
-            <div class="sidebar-top">
-                <div class="sidebar-section-title">WORKSPACE</div>
-
-                <button class="sidebar-item active" id="newProject">
-                    <span>＋</span>
-                    New project
-                </button>
-
-                <button class="sidebar-item" id="openProjects">
-                    <span>▣</span>
-                    My projects
-                </button>
-            </div>
-
-            <div class="sidebar-divider"></div>
-
-            <div class="file-section">
-                <div class="file-section-heading">
-                    <span>PROJECT FILES</span>
-                    <button id="addFile" title="Add file">＋</button>
-                </div>
-
-                <div id="fileTree" class="file-tree">
-                    <div class="empty-files">
-                        Your project files will appear here.
-                    </div>
-                </div>
-            </div>
-
-            <div class="sidebar-bottom">
-                <div class="runtime-card">
-                    <div class="runtime-icon">⌘</div>
-                    <div>
-                        <strong>Cloud runtime</strong>
-                        <span id="runtimeStatus">Checking connection...</span>
-                    </div>
-                    <span class="status-dot"></span>
-                </div>
-
-                <div class="sidebar-footer">
-                    NEXORA AI BUILDER
-                    <span>Version 3.0</span>
-                </div>
-            </div>
-        </aside>
-
-        <!-- CENTER AI BUILDER -->
-        <section class="builder-center">
-
-            <div class="center-header">
-                <div>
-                    <div class="eyebrow">AI APPLICATION ENGINE</div>
-                    <h1>What are we building today?</h1>
-                    <p>
-                        Describe your idea. NEXORA will turn it into
-                        a working application.
-                    </p>
-                </div>
-
-                <div class="agent-status" id="agentStatus">
-                    <span class="status-dot"></span>
-                    AI ready
-                </div>
-            </div>
-
-            <!-- AI CONVERSATION -->
-            <div id="chatMessages" class="chat-messages">
-                <div class="welcome-message">
-                    <div class="welcome-symbol">✦</div>
-
-                    <h2>Bring your ideas to life.</h2>
-
-                    <p>
-                        Tell NEXORA what you want to create.
-                        I'll help design, build and improve your application.
-                    </p>
-
-                    <div class="suggestion-grid">
-                        <button class="suggestion-card"
-                            data-prompt="Build a modern e-commerce website with products, shopping cart and checkout interface.">
-                            <span>🛍️</span>
-                            <strong>Online store</strong>
-                            <small>Products, cart and checkout</small>
-                        </button>
-
-                        <button class="suggestion-card"
-                            data-prompt="Build a modern school management application with student records, teachers and dashboards.">
-                            <span>🎓</span>
-                            <strong>School management</strong>
-                            <small>Students, teachers and records</small>
-                        </button>
-
-                        <button class="suggestion-card"
-                            data-prompt="Build a personal finance dashboard with income, expenses, budgets and charts.">
-                            <span>📊</span>
-                            <strong>Finance dashboard</strong>
-                            <small>Track money and expenses</small>
-                        </button>
-
-                        <button class="suggestion-card"
-                            data-prompt="Build a modern task management application with projects, tasks and progress tracking.">
-                            <span>✓</span>
-                            <strong>Task manager</strong>
-                            <small>Tasks and productivity</small>
-                        </button>
-                    </div>
-                </div>
-            </div>
-
-            <!-- AI PROMPT AREA -->
-            <div class="prompt-area">
-
-                <div class="prompt-box">
-
-                    <!-- AI MODE -->
-                    <div class="ai-mode-row">
-                        <label for="aiMode">AI WORK MODE</label>
-
-                        <select id="aiMode">
-                            <option value="generate">Create a new application</option>
-                            <option value="edit">Edit my existing application</option>
-                        </select>
-                    </div>
-
-                    <!-- PROMPT -->
-                    <textarea
-                        id="aiPrompt"
-                        placeholder="Describe the application you want NEXORA to build..."
-                        rows="3"
-                        maxlength="8000"
-                    ></textarea>
-
-                    <!-- IMAGE UPLOAD -->
-                    <div class="upload-controls">
-                        <input
-                            type="file"
-                            id="referenceImage"
-                            accept="image/png,image/jpeg,image/webp"
-                            hidden
-                        >
-
-                        <button
-    type="button"
-    id="uploadImage"
-    class="upload-image-button"
-    title="Upload screenshot"
-    aria-label="Upload screenshot">
-    ＋
-</button>
-                    <!-- PROMPT TOOLBAR -->
-                    <div class="prompt-toolbar">
-                        <div class="prompt-hint">
-                            <span>✦</span>
-                            AI-powered development
-                        </div>
-
-                        <button id="generateButton" class="generate-button">
-                            <span>✦</span>
-                            Build application
-                            <span>→</span>
-                        </button>
-                    </div>
-                </div>
-
-                <div class="prompt-disclaimer">
-                    NEXORA can make mistakes. Review generated code before publishing.
-                </div>
-            </div>
-
-        </section>
-
-        <!-- RIGHT PREVIEW PANEL -->
-        <section class="preview-panel">
-
-            <div class="preview-header">
-                <div class="preview-tabs">
-                    <button class="preview-tab active" id="previewTab">
-                        <span>◫</span>
-                        Preview
-                    </button>
-
-                    <button class="preview-tab" id="codeTab">
-                        <span>⌘</span>
-                        Code
-                    </button>
-                </div>
-
-                <div class="preview-actions">
-                    <button id="refreshPreview" title="Refresh preview">↻</button>
-                    <button id="openPreview" title="Open preview in new tab">↗</button>
-                </div>
-            </div>
-
-            <!-- PREVIEW VIEW -->
-            <div id="previewView" class="preview-content">
-                <div class="preview-empty">
-                    <div class="preview-empty-icon">◫</div>
-
-                    <h3>Your application preview</h3>
-
-                    <p>
-                        Your generated application will appear here.
-                        Start by describing your idea to NEXORA.
-                    </p>
-
-                    <span class="preview-label">LIVE PREVIEW</span>
-                </div>
-            </div>
-
-            <!-- CODE VIEW -->
-            <div id="codeView" class="code-content hidden">
-                <div class="code-toolbar">
-                    <span id="activeFileName">No file selected</span>
-                    <button id="saveFile">Save changes</button>
-                </div>
-
-                <textarea
-                    id="codeEditor"
-                    spellcheck="false"
-                    placeholder="Select a project file to view its code..."
-                ></textarea>
-            </div>
-
-            <!-- BOTTOM STATUS -->
-            <div class="preview-footer">
-                <span id="globalStatus">Ready to build</span>
-                <span>Powered by NEXORA</span>
-            </div>
-
-        </section>
-
-    </main>
 </div>
-
-<!-- APP NOTIFICATIONS -->
-<div id="toastContainer" class="toast-container"></div>
-
-<!-- APP SCRIPT -->
-<script src="/static/script.js"></script>
-
-</body>
-</html>
