@@ -22,12 +22,11 @@ let project = {
 let activeFile = null;
 let isGenerating = false;
 
-
 /* =========================================
    ELEMENTS
 ========================================= */
 
-const $ = (id) => document.getElementById(id);
+const $ = id => document.getElementById(id);
 
 const promptInput = $("aiPrompt");
 const generateButton = $("generateButton");
@@ -38,15 +37,12 @@ const previewView = $("previewView");
 const codeView = $("codeView");
 const globalStatus = $("globalStatus");
 
-
 /* =========================================
    UTILITIES
 ========================================= */
 
 function showToast(message, type = "success") {
-
     const container = $("toastContainer");
-
     if (!container) return;
 
     const toast = document.createElement("div");
@@ -54,21 +50,16 @@ function showToast(message, type = "success") {
     toast.textContent = message;
 
     container.appendChild(toast);
-
     setTimeout(() => toast.remove(), 3500);
 }
 
-
 function setStatus(message) {
-
     if (globalStatus) {
         globalStatus.textContent = message;
     }
 }
 
-
 function escapeHTML(value) {
-
     return String(value).replace(/[&<>"']/g, char => ({
         "&": "&amp;",
         "<": "&lt;",
@@ -78,9 +69,7 @@ function escapeHTML(value) {
     })[char]);
 }
 
-
 function setAgentStatus(message) {
-
     const element = $("agentStatus");
 
     if (element) {
@@ -91,9 +80,7 @@ function setAgentStatus(message) {
     }
 }
 
-
 function getStorage() {
-
     try {
         return JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}");
     } catch {
@@ -101,11 +88,8 @@ function getStorage() {
     }
 }
 
-
 function saveStorage() {
-
     try {
-
         const projects = getStorage();
 
         if (!project.id) {
@@ -123,9 +107,7 @@ function saveStorage() {
         );
 
         return true;
-
     } catch (error) {
-
         console.error(error);
 
         showToast(
@@ -137,34 +119,63 @@ function saveStorage() {
     }
 }
 
-
 function updateProjectName() {
-
     $("projectName").textContent = project.name;
 }
 
+/* =========================================
+   AUTOMATIC BUILD / EDIT MODE
+========================================= */
+
+function hasApplication() {
+    return Object.values(project.files).some(
+        content =>
+            typeof content === "string" &&
+            content.trim().length > 0
+    );
+}
+
+function updateBuildButton() {
+    if (!generateButton) return;
+
+    if (isGenerating) return;
+
+    if (hasApplication()) {
+        generateButton.innerHTML =
+            "<span>✦</span> Edit application <span>→</span>";
+    } else {
+        generateButton.innerHTML =
+            "<span>✦</span> Build application <span>→</span>";
+    }
+}
+
+async function submitPrompt() {
+    if (isGenerating) return;
+
+    if (hasApplication()) {
+        await editProject();
+    } else {
+        await generateProject();
+    }
+}
 
 /* =========================================
    CHAT
 ========================================= */
 
 function addChatMessage(message, role = "assistant") {
-
     const element = document.createElement("div");
 
     element.className = `chat-message ${role}`;
     element.textContent = message;
 
     chatMessages.appendChild(element);
-
     chatMessages.scrollTop = chatMessages.scrollHeight;
 
     return element;
 }
 
-
 function removeWelcomeScreen() {
-
     const welcome = document.querySelector(".welcome-message");
 
     if (welcome) {
@@ -172,13 +183,11 @@ function removeWelcomeScreen() {
     }
 }
 
-
 /* =========================================
    AI GENERATION
 ========================================= */
 
 async function generateProject() {
-
     const prompt = promptInput.value.trim();
 
     if (prompt.length < 5) {
@@ -206,7 +215,6 @@ async function generateProject() {
     );
 
     try {
-
         const response = await fetch(API.generate, {
             method: "POST",
             headers: {
@@ -227,28 +235,28 @@ async function generateProject() {
             throw new Error("NEXORA returned an invalid project.");
         }
 
-        project = {
-            id: project.id || "project_" + Date.now(),
-            name: data.project.name || "Untitled Project",
-            description: data.project.description || "",
-            files: {}
-        };
+        const newFiles = {};
 
         data.project.files.forEach(file => {
-
             if (
                 file &&
                 typeof file.path === "string" &&
                 typeof file.content === "string"
             ) {
-                project.files[file.path] = file.content;
+                newFiles[file.path] = file.content;
             }
-
         });
 
-        if (!Object.keys(project.files).length) {
+        if (!Object.keys(newFiles).length) {
             throw new Error("The AI did not return usable files.");
         }
+
+        project = {
+            id: project.id || "project_" + Date.now(),
+            name: data.project.name || "Untitled Project",
+            description: data.project.description || "",
+            files: newFiles
+        };
 
         typing.remove();
 
@@ -281,7 +289,6 @@ async function generateProject() {
         promptInput.value = "";
 
     } catch (error) {
-
         console.error("NEXORA generation error:", error);
 
         typing.remove();
@@ -297,21 +304,17 @@ async function generateProject() {
         setAgentStatus("Build failed");
 
     } finally {
-
         isGenerating = false;
         generateButton.disabled = false;
-
         updateBuildButton();
     }
 }
-
 
 /* =========================================
    AI PROJECT EDITING
 ========================================= */
 
 async function editProject() {
-
     const prompt = promptInput.value.trim();
 
     if (prompt.length < 3) {
@@ -320,14 +323,14 @@ async function editProject() {
         return;
     }
 
-    if (!Object.keys(project.files).length) {
+    if (!hasApplication()) {
         showToast("Create or open a project before editing.", "error");
         return;
     }
 
     if (isGenerating) return;
 
-    // Preserve unsaved changes in the active editor.
+    // Preserve unsaved editor changes.
     if (activeFile && codeEditor) {
         project.files[activeFile] = codeEditor.value;
     }
@@ -349,7 +352,6 @@ async function editProject() {
     );
 
     try {
-
         const files = Object.entries(project.files).map(
             ([path, content]) => ({ path, content })
         );
@@ -382,19 +384,14 @@ async function editProject() {
         let updatedCount = 0;
 
         data.updated_files.forEach(file => {
-
             if (
                 file &&
                 typeof file.path === "string" &&
                 typeof file.content === "string"
             ) {
-
-                // Preserve files that the AI did not change.
                 project.files[file.path] = file.content;
-
                 updatedCount++;
             }
-
         });
 
         if (!updatedCount) {
@@ -426,7 +423,6 @@ async function editProject() {
         promptInput.value = "";
 
     } catch (error) {
-
         console.error("NEXORA editing error:", error);
 
         typing.remove();
@@ -442,39 +438,32 @@ async function editProject() {
         setAgentStatus("Edit failed");
 
     } finally {
-
         isGenerating = false;
         generateButton.disabled = false;
-
         updateBuildButton();
     }
 }
-
 
 /* =========================================
    FILE EXPLORER
 ========================================= */
 
 function renderFileTree() {
-
     fileTree.replaceChildren();
 
     const paths = Object.keys(project.files).sort();
 
     if (!paths.length) {
-
         const empty = document.createElement("div");
 
         empty.className = "empty-files";
         empty.textContent = "Your project files will appear here.";
 
         fileTree.appendChild(empty);
-
         return;
     }
 
     paths.forEach(path => {
-
         const button = document.createElement("button");
 
         button.className = "file-item";
@@ -484,12 +473,10 @@ function renderFileTree() {
         }
 
         const icon = document.createElement("span");
-
         icon.className = "file-icon";
         icon.textContent = "◇";
 
         const name = document.createElement("span");
-
         name.textContent = path;
 
         name.style.overflow = "hidden";
@@ -497,7 +484,6 @@ function renderFileTree() {
         name.style.whiteSpace = "nowrap";
 
         button.append(icon, name);
-
         button.title = path;
 
         button.addEventListener("click", () => {
@@ -508,9 +494,7 @@ function renderFileTree() {
     });
 }
 
-
 function openFile(path) {
-
     if (!(path in project.files)) return;
 
     activeFile = path;
@@ -524,9 +508,7 @@ function openFile(path) {
     setStatus("Editing " + path);
 }
 
-
 function saveActiveFile() {
-
     if (!activeFile) {
         showToast("Select a file first.", "error");
         return;
@@ -537,19 +519,17 @@ function saveActiveFile() {
     renderFileTree();
     renderPreview();
     saveStorage();
+    updateBuildButton();
 
     showToast("File saved successfully.");
-
     setStatus("Saved " + activeFile);
 }
-
 
 /* =========================================
    WEB APPLICATION PREVIEW
 ========================================= */
 
 function findProjectFile(reference) {
-
     const clean = reference
         .split("?")[0]
         .split("#")[0]
@@ -569,16 +549,12 @@ function findProjectFile(reference) {
     return match ? project.files[match] : null;
 }
 
-
 function buildPreviewHTML() {
-
     const htmlPath = Object.keys(project.files).find(
         path => path.split("/").pop().toLowerCase() === "index.html"
     );
 
-    if (!htmlPath) {
-        return null;
-    }
+    if (!htmlPath) return null;
 
     let html = project.files[htmlPath];
 
@@ -586,12 +562,10 @@ function buildPreviewHTML() {
         ? htmlPath.substring(0, htmlPath.lastIndexOf("/") + 1)
         : "";
 
-    // Replace local CSS links with embedded styles.
-
+    // Embed local CSS files.
     html = html.replace(
         /<link\b([^>]*?)href=["']([^"']+\.css(?:\?[^"']*)?)["']([^>]*)>/gi,
         (original, before, reference, after) => {
-
             if (/^(https?:|\/\/|data:)/i.test(reference)) {
                 return original;
             }
@@ -605,12 +579,10 @@ function buildPreviewHTML() {
         }
     );
 
-    // Replace local JavaScript files with embedded scripts.
-
+    // Embed local JavaScript files.
     html = html.replace(
         /<script\b([^>]*?)src=["']([^"']+\.js(?:\?[^"']*)?)["']([^>]*)>\s*<\/script>/gi,
         (original, before, reference, after) => {
-
             if (/^(https?:|\/\/|data:)/i.test(reference)) {
                 return original;
             }
@@ -627,13 +599,10 @@ function buildPreviewHTML() {
     return html;
 }
 
-
 function renderPreview() {
-
     const html = buildPreviewHTML();
 
     if (!html) {
-
         previewView.replaceChildren();
 
         const empty = document.createElement("div");
@@ -643,7 +612,6 @@ function renderPreview() {
         heading.textContent = "No web preview available";
 
         const message = document.createElement("p");
-
         message.textContent =
             "This project does not contain an index.html file. You can still inspect its files in the code editor.";
 
@@ -657,9 +625,7 @@ function renderPreview() {
 
     frame.className = "preview-frame";
     frame.title = "NEXORA application preview";
-
     frame.setAttribute("sandbox", "allow-scripts allow-forms");
-
     frame.srcdoc = html;
 
     previewView.replaceChildren(frame);
@@ -667,9 +633,7 @@ function renderPreview() {
     setStatus("Application preview updated");
 }
 
-
 function openPreviewInNewTab() {
-
     const html = buildPreviewHTML();
 
     if (!html) {
@@ -684,24 +648,19 @@ function openPreviewInNewTab() {
     const tab = window.open(url, "_blank");
 
     if (!tab) {
-
         URL.revokeObjectURL(url);
-
         showToast("Allow pop-ups to open the preview.", "error");
-
         return;
     }
 
     setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
 
-
 /* =========================================
    VIEW SWITCHING
 ========================================= */
 
 function switchToPreviewView() {
-
     previewView.classList.remove("hidden");
     codeView.classList.add("hidden");
 
@@ -709,9 +668,7 @@ function switchToPreviewView() {
     $("codeTab").classList.remove("active");
 }
 
-
 function switchToCodeView() {
-
     previewView.classList.add("hidden");
     codeView.classList.remove("hidden");
 
@@ -719,16 +676,18 @@ function switchToCodeView() {
     $("previewTab").classList.remove("active");
 }
 
-
 /* =========================================
    PROJECT MANAGEMENT
 ========================================= */
 
 function saveProject() {
-
-    if (!Object.keys(project.files).length) {
+    if (!hasApplication()) {
         showToast("Generate an application before saving.", "error");
         return;
+    }
+
+    if (activeFile && codeEditor) {
+        project.files[activeFile] = codeEditor.value;
     }
 
     if (saveStorage()) {
@@ -736,11 +695,9 @@ function saveProject() {
     }
 }
 
-
 function newProject() {
-
     if (
-        Object.keys(project.files).length &&
+        hasApplication() &&
         !confirm("Start a new project? Save your current project first.")
     ) {
         return;
@@ -767,7 +724,6 @@ function newProject() {
     title.textContent = "Ready for your next idea?";
 
     const message = document.createElement("p");
-
     message.textContent =
         "Describe your application and NEXORA will start building.";
 
@@ -775,7 +731,6 @@ function newProject() {
     chatMessages.appendChild(welcome);
 
     codeEditor.value = "";
-
     $("activeFileName").textContent = "No file selected";
 
     previewView.innerHTML = `
@@ -788,12 +743,11 @@ function newProject() {
 
     switchToPreviewView();
 
+    updateBuildButton();
     setStatus("Ready for a new project");
 }
 
-
 function openSavedProjects() {
-
     const projects = getStorage();
     const entries = Object.entries(projects);
 
@@ -827,7 +781,7 @@ function openSavedProjects() {
 
     project = {
         id,
-        name: saved.name,
+        name: saved.name || "Untitled Project",
         description: saved.description || "",
         files: saved.files || {}
     };
@@ -856,16 +810,15 @@ function openSavedProjects() {
 
     renderPreview();
 
+    updateBuildButton();
     showToast("Project loaded.");
 }
-
 
 /* =========================================
    ADD FILE
 ========================================= */
 
 function addNewFile() {
-
     const path = prompt(
         "Enter the new file path (example: index.html or src/app.js):"
     );
@@ -895,18 +848,17 @@ function addNewFile() {
     openFile(clean);
     saveStorage();
 
+    updateBuildButton();
+
     showToast("New file created.");
 }
-
 
 /* =========================================
    BACKEND HEALTH CHECK
 ========================================= */
 
 async function checkConnection() {
-
     try {
-
         const response = await fetch(API.health);
         const data = await response.json();
 
@@ -915,25 +867,20 @@ async function checkConnection() {
         }
 
         if (data.ai_configured) {
-
             $("runtimeStatus").textContent = "Gemini connected";
             setAgentStatus("AI ready");
-
         } else {
-
             $("runtimeStatus").textContent = "AI not configured";
             setAgentStatus("AI unavailable");
         }
 
     } catch (error) {
-
         console.error(error);
 
         $("runtimeStatus").textContent = "Connection unavailable";
         setAgentStatus("Connection error");
     }
 }
-
 
 /* =========================================
    SCREENSHOT UPLOAD
@@ -948,13 +895,11 @@ const removeImageButton = $("removeImage");
 let referenceImageFile = null;
 
 if (uploadButton && imageInput) {
-
     uploadButton.addEventListener("click", () => {
         imageInput.click();
     });
 
     imageInput.addEventListener("change", () => {
-
         const file = imageInput.files[0];
 
         if (!file) return;
@@ -966,23 +911,18 @@ if (uploadButton && imageInput) {
         ];
 
         if (!allowedTypes.includes(file.type)) {
-
             showToast(
                 "Please select a PNG, JPG or WebP image.",
                 "error"
             );
 
             imageInput.value = "";
-
             return;
         }
 
         if (file.size > 5 * 1024 * 1024) {
-
             showToast("Image must be smaller than 5 MB.", "error");
-
             imageInput.value = "";
-
             return;
         }
 
@@ -995,11 +935,8 @@ if (uploadButton && imageInput) {
     });
 }
 
-
 if (removeImageButton && imageInput) {
-
     removeImageButton.addEventListener("click", () => {
-
         referenceImageFile = null;
         imageInput.value = "";
 
@@ -1010,128 +947,72 @@ if (removeImageButton && imageInput) {
     });
 }
 
-
 /* =========================================
-   BUILD BUTTON AND AI MODE
+   MAIN BUILD / EDIT BUTTON
 ========================================= */
 
-function updateBuildButton() {
-
-    const mode = $("aiMode").value;
-
-    if (mode === "edit") {
-
-        generateButton.innerHTML =
-            "<span>✦</span> Edit application <span>→</span>";
-
-    } else {
-
-        generateButton.innerHTML =
-            "<span>✦</span> Build application <span>→</span>";
-    }
-}
-
-
-// Main AI button.
-
-generateButton.addEventListener("click", () => {
-
-    if ($("aiMode").value === "edit") {
-        editProject();
-    } else {
-        generateProject();
-    }
-
-});
-
-
-// Update the button when the user changes modes.
-
-$("aiMode").addEventListener("change", updateBuildButton);
-
-updateBuildButton();
-
+generateButton.addEventListener("click", submitPrompt);
 
 /* =========================================
    PROMPT KEYBOARD SHORTCUT
 ========================================= */
 
+// Enter submits the prompt.
+// Shift + Enter creates a new line.
+
 promptInput.addEventListener("keydown", event => {
-
     if (event.key === "Enter" && !event.shiftKey) {
-
         event.preventDefault();
-
-        if ($("aiMode").value === "edit") {
-            editProject();
-        } else {
-            generateProject();
-        }
+        submitPrompt();
     }
 });
-
 
 /* =========================================
    SUGGESTION CARDS
 ========================================= */
 
 document.querySelectorAll(".suggestion-card").forEach(button => {
-
     button.addEventListener("click", () => {
-
         promptInput.value = button.dataset.prompt || "";
-
         promptInput.focus();
     });
 });
-
 
 /* =========================================
    WORKSPACE EVENT LISTENERS
 ========================================= */
 
 $("previewTab").addEventListener("click", switchToPreviewView);
-
 $("codeTab").addEventListener("click", switchToCodeView);
 
 $("saveFile").addEventListener("click", saveActiveFile);
-
 $("saveProject").addEventListener("click", saveProject);
 
 $("newProject").addEventListener("click", newProject);
-
 $("openProjects").addEventListener("click", openSavedProjects);
 
 $("addFile").addEventListener("click", addNewFile);
 
-
 $("refreshPreview").addEventListener("click", () => {
-
     renderPreview();
-
     showToast("Preview refreshed.");
 });
 
-
 $("openPreview").addEventListener("click", openPreviewInNewTab);
 
-
 $("publishProject").addEventListener("click", () => {
-
     showToast(
         "Publishing is coming in the deployment engine upgrade."
     );
 });
-
 
 /* =========================================
    INITIALIZATION
 ========================================= */
 
 updateProjectName();
-
 renderFileTree();
-
+updateBuildButton();
 checkConnection();
 
 console.log("NEXORA AI Builder initialized.");
