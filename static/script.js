@@ -14,13 +14,13 @@ function createCell(code = "") {
         id: nextCellId++,
         code,
         input: "",
+        inputVisible: false,
         output: "",
         status: "idle"
     };
 
     cells.push(cell);
     renderCells();
-
     return cell;
 }
 
@@ -44,15 +44,26 @@ function renderCells() {
         runButton.className = "run-cell";
         runButton.textContent =
             cell.status === "running" ? "Running..." : "▶ Run";
-
         runButton.disabled = cell.status === "running";
         runButton.onclick = () => runCell(cell.id);
+
+        const inputButton = document.createElement("button");
+        inputButton.textContent = "Input";
+        inputButton.className = "input-toggle";
+        inputButton.setAttribute(
+            "aria-expanded",
+            String(cell.inputVisible)
+        );
+        inputButton.onclick = () => {
+            cell.inputVisible = !cell.inputVisible;
+            renderCells();
+        };
 
         const deleteButton = document.createElement("button");
         deleteButton.textContent = "Delete";
         deleteButton.onclick = () => deleteCell(cell.id);
 
-        actions.append(runButton, deleteButton);
+        actions.append(runButton, inputButton, deleteButton);
         header.append(label, actions);
 
         const editor = document.createElement("textarea");
@@ -68,10 +79,8 @@ function renderCells() {
         editor.addEventListener("keydown", event => {
             if (event.key === "Tab") {
                 event.preventDefault();
-
                 const start = editor.selectionStart;
                 const end = editor.selectionEnd;
-
                 editor.setRangeText("    ", start, end, "end");
                 cell.code = editor.value;
             }
@@ -85,26 +94,45 @@ function renderCells() {
             }
         });
 
-        // Python input area
-        const inputLabel = document.createElement("label");
-        inputLabel.textContent = "Python input (stdin)";
-        inputLabel.style.display = "block";
-        inputLabel.style.marginTop = "12px";
-        inputLabel.style.marginBottom = "6px";
-        inputLabel.style.fontWeight = "600";
+        wrapper.append(header, editor);
 
-        const inputArea = document.createElement("textarea");
-        inputArea.className = "code-editor";
-        inputArea.value = cell.input || "";
-        inputArea.placeholder =
-            "Enter input values here, one per line...";
-        inputArea.style.minHeight = "65px";
-        inputArea.style.fontSize = "14px";
-        inputArea.spellcheck = false;
+        // Only display the input panel when requested.
+        if (cell.inputVisible) {
+            const inputPanel = document.createElement("div");
+            inputPanel.className = "input-panel";
 
-        inputArea.addEventListener("input", () => {
-            cell.input = inputArea.value;
-        });
+            const inputLabel = document.createElement("label");
+            inputLabel.textContent = "Python Input (stdin)";
+            inputLabel.style.display = "block";
+            inputLabel.style.marginBottom = "8px";
+
+            const inputArea = document.createElement("textarea");
+            inputArea.className = "code-editor";
+            inputArea.value = cell.input;
+            inputArea.placeholder =
+                "Enter answers here, one per line...";
+            inputArea.style.minHeight = "75px";
+            inputArea.spellcheck = false;
+
+            inputArea.addEventListener("input", () => {
+                cell.input = inputArea.value;
+            });
+
+            const closeButton = document.createElement("button");
+            closeButton.textContent = "Close Input";
+            closeButton.onclick = () => {
+                cell.inputVisible = false;
+                renderCells();
+            };
+
+            inputPanel.append(
+                inputLabel,
+                inputArea,
+                closeButton
+            );
+
+            wrapper.appendChild(inputPanel);
+        }
 
         const output = document.createElement("div");
         output.className = "output";
@@ -114,14 +142,7 @@ function renderCells() {
             output.textContent = cell.output;
         }
 
-        wrapper.append(
-            header,
-            editor,
-            inputLabel,
-            inputArea,
-            output
-        );
-
+        wrapper.appendChild(output);
         cellsContainer.appendChild(wrapper);
     });
 }
@@ -158,7 +179,7 @@ async function runCell(id) {
     cell.output = "Executing Python code...";
     renderCells();
 
-    setStatus("Sending code and input to OnlineCompiler...");
+    setStatus("Sending code to OnlineCompiler...");
 
     try {
         const response = await fetch("/api/run", {
@@ -194,7 +215,7 @@ async function runCell(id) {
 
         setStatus(
             data.success
-                ? "Python execution completed successfully."
+                ? "Python execution completed."
                 : "Python execution finished with an error."
         );
 
@@ -233,7 +254,7 @@ function clearOutputs() {
 function saveNotebook() {
     const notebook = {
         title: document.getElementById("notebookTitle").value,
-        cells: cells,
+        cells,
         savedAt: new Date().toISOString()
     };
 
@@ -255,7 +276,7 @@ function loadNotebook() {
 
         if (!saved) {
             createCell(
-                'name = input("What is your name? ")\\nprint("Welcome", name)'
+                'print("Welcome to NEXORA Cloud Notebook!")'
             );
             return;
         }
@@ -269,7 +290,7 @@ function loadNotebook() {
             ? notebook.cells.map(cell => ({
                 ...cell,
                 input: cell.input || "",
-                output: cell.output || "",
+                inputVisible: false,
                 status: "idle"
             }))
             : [];
@@ -294,28 +315,23 @@ function loadNotebook() {
 }
 
 document.getElementById("addCell").addEventListener(
-    "click",
-    addCell
+    "click", addCell
 );
 
 document.getElementById("addCellBottom").addEventListener(
-    "click",
-    addCell
+    "click", addCell
 );
 
 document.getElementById("runAll").addEventListener(
-    "click",
-    runAll
+    "click", runAll
 );
 
 document.getElementById("clearAll").addEventListener(
-    "click",
-    clearOutputs
+    "click", clearOutputs
 );
 
 document.getElementById("saveNotebook").addEventListener(
-    "click",
-    saveNotebook
+    "click", saveNotebook
 );
 
 loadNotebook();
