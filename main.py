@@ -2,7 +2,8 @@
 import os
 from pathlib import Path
 
-from fastapi import FastAPI
+import httpx
+from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -12,10 +13,9 @@ BASE_DIR = Path(__file__).resolve().parent
 app = FastAPI(
     title="NEXORA Cloud Notebook",
     description="An online Python notebook platform",
-    version="1.0.0"
+    version="1.1.0"
 )
 
-# Serve frontend assets
 STATIC_DIR = BASE_DIR / "static"
 TEMPLATES_DIR = BASE_DIR / "templates"
 
@@ -28,9 +28,14 @@ app.mount(
     name="static"
 )
 
+ONLINECOMPILER_URL = (
+    "https://api.onlinecompiler.io/api/run-code-sync/"
+)
+
 
 class CodeRequest(BaseModel):
     code: str = Field(min_length=1, max_length=20000)
+    input: str = Field(default="", max_length=50000)
 
 
 @app.get("/")
@@ -52,22 +57,97 @@ async def health():
     return {
         "status": "online",
         "application": "NEXORA Cloud Notebook",
-        "version": "1.0.0"
+        "version": "1.1.0",
+        "execution": "OnlineCompiler"
     }
 
 
 @app.post("/api/run")
 async def run_code(request: CodeRequest):
-    # Execution will be connected to an isolated
-    # cloud Python sandbox in a later development step.
+    api_key = os.getenv("ONLINECOMPILER_API_KEY")
 
-    return {
-        "success": False,
-        "status": "sandbox_not_configured",
-        "message": (
-            "Python execution sandbox is not connected yet."
+    if not api_key:
+        raise HTTPException(
+            status_code=500,
+            detail="OnlineCompiler API key is missing."
         )
+
+    payload = {
+        "compiler": "python-3.14",
+        "code": request.code,
+        "input": request.input,
+        "time_limit": 10
     }
+
+    headers = {
+        "Authorization": api_key,
+        "Content-Type": "application/json"
+    }
+
+    try:
+        async with httpx.AsyncClient(timeout=45.0) as client:
+            response = await client.post(
+                ONLINECOMPILER_URL,
+                json=payload,
+                headers=headers
+            )
+
+        if response.status_code == 401:
+            raise HTTPException(
+                status_code=502,
+                detail="OnlineCompiler rejected the API key. Check your Render environment variable."
+            )
+
+        if response.status_code == 429:
+            raise HTTPException(
+                status_code=429,
+                detail="OnlineCompiler usage limit reached. Please try again later."
+            )
+
+        response.raise_for_status()
+        result = response.json()
+
+        return {
+            "success": result.get("exit_code") == 0,
+            "status": result.get("status", "unknown"),
+            "output": result.get("output", ""),
+            "error": result.get("error", ""),
+            "exit_code": result.get("exit_code"),
+            "time": result.get("time"),
+            "memory": result.get("memory"),
+            "message": (
+                result.get("output")
+                or result.get("error")
+                or "Execution completed."
+            )
+        }
+
+    except HTTPException:
+        raise
+
+    except httpx.TimeoutException:
+        raise HTTPException(
+            status_code=504,
+            detail="Code execution timed out. Please try again."
+        )
+
+    except httpx.HTTPStatusError as error:
+        raise HTTPException(
+            status_code=502,
+            detail=f"OnlineCompiler API error: {error.response.status_code}"
+        )
+
+    except httpx.RequestError:
+        raise HTTPException(
+            status_code=502,
+            detail="Could not connect to OnlineCompiler."
+        )
+
+    except ValueError:
+        raise HTTPException(
+            status_code=502,
+            detail="OnlineCompiler returned an invalid response."
+        )
 
 
 @app.get("/api/info")
@@ -77,8 +157,8 @@ async def info():
         "features": [
             "Python code editor",
             "Multiple notebook cells",
-            "Cloud execution",
-            "Output display",
+            "Cloud Python execution",
+            "Output and error display",
             "Notebook management",
             "AI coding assistant"
         ]
