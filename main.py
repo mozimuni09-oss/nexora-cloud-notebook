@@ -441,7 +441,7 @@ async def generate_project(request: AIProjectRequest):
                     response_mime_type="application/json",
                     response_schema=GeneratedProject,
                     temperature=0.3,
-                    max_output_tokens=24000
+                    max_output_tokens=60000
                 )
             )
 
