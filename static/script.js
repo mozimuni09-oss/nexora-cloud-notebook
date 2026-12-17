@@ -959,7 +959,30 @@ if (removeImageButton && imageInput) {
    EVENT LISTENERS
 ========================================= */
 
-generateButton.addEventListener("click", generateProject);
+function updateBuildButton() {
+
+    const mode = $("aiMode").value;
+
+    if (mode === "edit") {
+        generateButton.innerHTML = "<span>✦</span> Edit application <span>→</span>";
+    } else {
+        generateButton.innerHTML = "<span>✦</span> Build application <span>→</span>";
+    }
+}
+
+generateButton.addEventListener("click", () => {
+
+    if ($("aiMode").value === "edit") {
+        editProject();
+    } else {
+        generateProject();
+    }
+
+});
+
+$("aiMode").addEventListener("change", updateBuildButton);
+
+updateBuildButton();
 
 promptInput.addEventListener("keydown", event => {
 
