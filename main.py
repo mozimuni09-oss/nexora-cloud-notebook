@@ -10,17 +10,17 @@ from pydantic import BaseModel, Field
 
 BASE_DIR = Path(__file__).resolve().parent
 
-app = FastAPI(
-    title="NEXORA Cloud Notebook",
-    description="An online Python notebook platform",
-    version="1.1.0"
-)
-
 STATIC_DIR = BASE_DIR / "static"
 TEMPLATES_DIR = BASE_DIR / "templates"
 
 STATIC_DIR.mkdir(exist_ok=True)
 TEMPLATES_DIR.mkdir(exist_ok=True)
+
+app = FastAPI(
+    title="NEXORA Cloud Notebook",
+    description="Online Python notebook platform",
+    version="1.1.0"
+)
 
 app.mount(
     "/static",
@@ -64,12 +64,13 @@ async def health():
 
 @app.post("/api/run")
 async def run_code(request: CodeRequest):
+
     api_key = os.getenv("ONLINECOMPILER_API_KEY")
 
     if not api_key:
         raise HTTPException(
             status_code=500,
-            detail="OnlineCompiler API key is missing."
+            detail="ONLINECOMPILER_API_KEY is missing from Render."
         )
 
     payload = {
@@ -85,41 +86,72 @@ async def run_code(request: CodeRequest):
     }
 
     try:
-        async with httpx.AsyncClient(timeout=45.0) as client:
+        async with httpx.AsyncClient(timeout=40.0) as client:
+
             response = await client.post(
                 ONLINECOMPILER_URL,
-                json=payload,
-                headers=headers
+                headers=headers,
+                json=payload
             )
 
-        if response.status_code == 401:
+        if response.status_code in (401, 403):
             raise HTTPException(
                 status_code=502,
-                detail="OnlineCompiler rejected the API key. Check your Render environment variable."
+                detail="OnlineCompiler rejected your API key. Check your Render environment variable."
             )
 
         if response.status_code == 429:
             raise HTTPException(
                 status_code=429,
-                detail="OnlineCompiler usage limit reached. Please try again later."
+                detail="OnlineCompiler API limit reached. Please try again later."
             )
 
-        response.raise_for_status()
+        if response.status_code >= 400:
+            raise HTTPException(
+                status_code=502,
+                detail=f"OnlineCompiler returned HTTP {response.status_code}."
+            )
+
         result = response.json()
 
-        return {
-            "success": result.get("exit_code") == 0,
-            "status": result.get("status", "unknown"),
-            "output": result.get("output", ""),
-            "error": result.get("error", ""),
-            "exit_code": result.get("exit_code"),
-            "time": result.get("time"),
-            "memory": result.get("memory"),
-            "message": (
-                result.get("output")
-                or result.get("error")
-                or "Execution completed."
+        if not isinstance(result, dict):
+            raise HTTPException(
+                status_code=502,
+                detail="OnlineCompiler returned an unexpected response."
             )
+
+        output = result.get("output") or ""
+        error = result.get("error") or ""
+        exit_code = result.get("exit_code")
+
+        success = (
+            result.get("status") == "success"
+            and exit_code == 0
+        )
+
+        message = output
+
+        if error:
+            message = (
+                message + ("\n" if message else "") + error
+            )
+
+        if not message:
+            message = (
+                "Execution completed successfully."
+                if success
+                else f"Execution failed. Exit code: {exit_code}"
+            )
+
+        return {
+            "success": success,
+            "status": result.get("status", "unknown"),
+            "output": output,
+            "error": error,
+            "message": message,
+            "exit_code": exit_code,
+            "time": result.get("time"),
+            "memory": result.get("memory")
         }
 
     except HTTPException:
@@ -128,13 +160,7 @@ async def run_code(request: CodeRequest):
     except httpx.TimeoutException:
         raise HTTPException(
             status_code=504,
-            detail="Code execution timed out. Please try again."
-        )
-
-    except httpx.HTTPStatusError as error:
-        raise HTTPException(
-            status_code=502,
-            detail=f"OnlineCompiler API error: {error.response.status_code}"
+            detail="Execution timed out. Please try again."
         )
 
     except httpx.RequestError:
@@ -146,7 +172,7 @@ async def run_code(request: CodeRequest):
     except ValueError:
         raise HTTPException(
             status_code=502,
-            detail="OnlineCompiler returned an invalid response."
+            detail="OnlineCompiler returned invalid JSON."
         )
 
 
@@ -158,7 +184,8 @@ async def info():
             "Python code editor",
             "Multiple notebook cells",
             "Cloud Python execution",
-            "Output and error display",
+            "Output display",
+            "Error display",
             "Notebook management",
             "AI coding assistant"
         ]
