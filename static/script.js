@@ -13,6 +13,7 @@ function createCell(code = "") {
     const cell = {
         id: nextCellId++,
         code,
+        input: "",
         output: "",
         status: "idle"
     };
@@ -41,7 +42,10 @@ function renderCells() {
 
         const runButton = document.createElement("button");
         runButton.className = "run-cell";
-        runButton.textContent = "▶ Run";
+        runButton.textContent =
+            cell.status === "running" ? "Running..." : "▶ Run";
+
+        runButton.disabled = cell.status === "running";
         runButton.onclick = () => runCell(cell.id);
 
         const deleteButton = document.createElement("button");
@@ -69,7 +73,6 @@ function renderCells() {
                 const end = editor.selectionEnd;
 
                 editor.setRangeText("    ", start, end, "end");
-
                 cell.code = editor.value;
             }
 
@@ -82,6 +85,27 @@ function renderCells() {
             }
         });
 
+        // Python input area
+        const inputLabel = document.createElement("label");
+        inputLabel.textContent = "Python input (stdin)";
+        inputLabel.style.display = "block";
+        inputLabel.style.marginTop = "12px";
+        inputLabel.style.marginBottom = "6px";
+        inputLabel.style.fontWeight = "600";
+
+        const inputArea = document.createElement("textarea");
+        inputArea.className = "code-editor";
+        inputArea.value = cell.input || "";
+        inputArea.placeholder =
+            "Enter input values here, one per line...";
+        inputArea.style.minHeight = "65px";
+        inputArea.style.fontSize = "14px";
+        inputArea.spellcheck = false;
+
+        inputArea.addEventListener("input", () => {
+            cell.input = inputArea.value;
+        });
+
         const output = document.createElement("div");
         output.className = "output";
 
@@ -90,7 +114,14 @@ function renderCells() {
             output.textContent = cell.output;
         }
 
-        wrapper.append(header, editor, output);
+        wrapper.append(
+            header,
+            editor,
+            inputLabel,
+            inputArea,
+            output
+        );
+
         cellsContainer.appendChild(wrapper);
     });
 }
@@ -124,10 +155,10 @@ async function runCell(id) {
     }
 
     cell.status = "running";
-    cell.output = "Submitting execution request...";
+    cell.output = "Executing Python code...";
     renderCells();
 
-    setStatus("Sending code to the execution service...");
+    setStatus("Sending code and input to OnlineCompiler...");
 
     try {
         const response = await fetch("/api/run", {
@@ -136,26 +167,35 @@ async function runCell(id) {
                 "Content-Type": "application/json"
             },
             body: JSON.stringify({
-                code: cell.code
+                code: cell.code,
+                input: cell.input || ""
             })
         });
 
         const data = await response.json();
 
         if (!response.ok) {
-            throw new Error(data.detail || "Execution request failed.");
+            throw new Error(
+                data.detail || "Execution request failed."
+            );
         }
 
-        cell.output = data.output ||
-            data.message ||
-            "No output returned.";
+        let result = data.output || "";
 
-        cell.status = data.success ? "completed" : "pending";
+        if (data.error) {
+            result += (result ? "\n" : "") + data.error;
+        }
+
+        cell.output = result ||
+            data.message ||
+            "Execution completed with no output.";
+
+        cell.status = data.success ? "completed" : "error";
 
         setStatus(
             data.success
-                ? "Cell execution completed."
-                : "Execution service is not configured yet."
+                ? "Python execution completed successfully."
+                : "Python execution finished with an error."
         );
 
     } catch (error) {
@@ -215,7 +255,7 @@ function loadNotebook() {
 
         if (!saved) {
             createCell(
-                'print("Welcome to NEXORA Cloud Notebook!")\nprint("Ready to code.")'
+                'name = input("What is your name? ")\\nprint("Welcome", name)'
             );
             return;
         }
@@ -226,7 +266,12 @@ function loadNotebook() {
             notebook.title || "Untitled Notebook";
 
         cells = Array.isArray(notebook.cells)
-            ? notebook.cells
+            ? notebook.cells.map(cell => ({
+                ...cell,
+                input: cell.input || "",
+                output: cell.output || "",
+                status: "idle"
+            }))
             : [];
 
         nextCellId = Math.max(
