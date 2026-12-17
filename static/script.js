@@ -744,6 +744,74 @@ async function checkConnection() {
     }
 }
 
+/* =========================================
+   SCREENSHOT UPLOAD
+========================================= */
+
+const uploadButton = $("uploadImage");
+const imageInput = $("referenceImage");
+const selectedImage = $("selectedImage");
+const selectedImageName = $("selectedImageName");
+const removeImageButton = $("removeImage");
+
+let referenceImageFile = null;
+
+if (uploadButton && imageInput) {
+
+    uploadButton.addEventListener("click", () => {
+        imageInput.click();
+    });
+
+    imageInput.addEventListener("change", () => {
+
+        const file = imageInput.files[0];
+
+        if (!file) return;
+
+        const allowedTypes = [
+            "image/png",
+            "image/jpeg",
+            "image/webp"
+        ];
+
+        if (!allowedTypes.includes(file.type)) {
+            showToast("Please select a PNG, JPG or WebP image.", "error");
+            imageInput.value = "";
+            return;
+        }
+
+        if (file.size > 5 * 1024 * 1024) {
+            showToast("Image must be smaller than 5 MB.", "error");
+            imageInput.value = "";
+            return;
+        }
+
+        referenceImageFile = file;
+
+        selectedImageName.textContent = file.name;
+        selectedImage.classList.remove("hidden");
+
+        showToast("Screenshot selected successfully.");
+    });
+
+}
+
+if (removeImageButton && imageInput) {
+
+    removeImageButton.addEventListener("click", () => {
+
+        referenceImageFile = null;
+        imageInput.value = "";
+
+        selectedImage.classList.add("hidden");
+        selectedImageName.textContent = "";
+
+        showToast("Screenshot removed.");
+
+    });
+
+}
+
 
 /* =========================================
    EVENT LISTENERS
