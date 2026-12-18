@@ -77,7 +77,7 @@ publish_requests = {}
 app = FastAPI(
     title="NEXORA AI BUILDER",
     description="AI-powered application creation platform",
-    version="4.0.1"
+    version="4.1.0"
 )
 
 app.mount(
@@ -131,6 +131,16 @@ class ProjectPlan(BaseModel):
 
 class GeneratedFileContent(BaseModel):
     content: str
+
+
+class FileEditOperation(BaseModel):
+    old_text: str = Field(min_length=1, max_length=50000)
+    new_text: str = Field(max_length=50000)
+
+
+class FileEditPatch(BaseModel):
+    summary: str
+    operations: list[FileEditOperation] = Field(min_length=1, max_length=40)
 
 
 class EditTarget(BaseModel):
@@ -278,6 +288,21 @@ unless the user explicitly asks to change them.
 Implement the requested change fully in this file and keep it compatible
 with the provided project context. Do not return a diff or Markdown fences.
 Never invent credentials or claim an external service is connected.
+Keep the result concise and avoid unnecessary rewrites.
+"""
+
+PATCH_EDITING_INSTRUCTION = """
+You are NEXORA's precise code patch engineer.
+A full-file edit exceeded the AI output limit. Return a SMALL set of exact
+text replacement operations matching FileEditPatch.
+Each operation must contain old_text copied exactly from the existing file
+and new_text containing its replacement. Keep each old_text unique in the
+original file and make operations independent where possible.
+Do not rewrite the entire file. Do not use line numbers, regex, markdown
+fences, explanations, or placeholder text. Preserve unrelated code and
+existing behavior. Return only the requested code changes.
+If the requested change cannot safely be expressed as exact replacements,
+return the smallest safe set of operations that implements it.
 """
 
 
@@ -954,6 +979,37 @@ def summarize_project_files(files, per_file_chars=2500, total_chars=90000):
     return summaries
 
 
+def apply_exact_edit_operations(original_content, operations, file_path):
+    """Apply safe, exact text replacements without rewriting the whole file."""
+    updated_content = original_content
+
+    for index, operation in enumerate(operations, start=1):
+        old_text = operation.old_text
+        new_text = operation.new_text
+
+        occurrences = updated_content.count(old_text)
+        if occurrences != 1:
+            raise ValueError(
+                f"The compact edit for {file_path} could not be applied safely: "
+                f"operation {index} matched {occurrences} locations instead of one. "
+                "Please retry with a more specific instruction."
+            )
+
+        updated_content = updated_content.replace(old_text, new_text, 1)
+
+        if len(updated_content) > MAX_GENERATED_FILE_CHARS:
+            raise ValueError(
+                f"The edited file {file_path} exceeds the allowed size."
+            )
+
+    if updated_content == original_content:
+        raise ValueError(
+            f"The AI did not make any changes to {file_path}."
+        )
+
+    return updated_content
+
+
 # ==========================================
 # AI PROJECT GENERATION
 # ==========================================
@@ -1208,25 +1264,72 @@ async def edit_project(request: AIEditRequest):
                     "total_edit_files": len(edit_plan.files)
                 }
 
-                file_response = await generate_structured(
-                    client,
-                    json.dumps(context, ensure_ascii=False),
-                    instruction=FILE_EDITING_INSTRUCTION,
-                    schema=GeneratedFileContent,
-                    temperature=0.15,
-                    max_output_tokens=MAX_FILE_OUTPUT_TOKENS
-                )
+                context_json = json.dumps(context, ensure_ascii=False)
 
-                edited = safe_json_model(
-                    GeneratedFileContent,
-                    file_response.text,
-                    f"edited file {target.path}"
-                )
+                try:
+                    file_response = await generate_structured(
+                        client,
+                        context_json,
+                        instruction=FILE_EDITING_INSTRUCTION,
+                        schema=GeneratedFileContent,
+                        temperature=0.15,
+                        max_output_tokens=MAX_FILE_OUTPUT_TOKENS
+                    )
+
+                    edited = safe_json_model(
+                        GeneratedFileContent,
+                        file_response.text,
+                        f"edited file {target.path}"
+                    )
+                    updated_content = edited.content
+
+                except ValueError as full_edit_error:
+                    if (
+                        "output limit" not in str(full_edit_error).lower()
+                        or existing_file is None
+                    ):
+                        raise
+
+                    logger.warning(
+                        "Full-file edit reached output limit for %s; "
+                        "switching to compact exact-patch editing.",
+                        target.path
+                    )
+
+                    patch_context = {
+                        **context,
+                        "editing_mode": "compact_exact_replacements",
+                        "instruction": (
+                            "Return only exact old_text/new_text replacements. "
+                            "Do not return the complete file."
+                        )
+                    }
+
+                    patch_response = await generate_structured(
+                        client,
+                        json.dumps(patch_context, ensure_ascii=False),
+                        instruction=PATCH_EDITING_INSTRUCTION,
+                        schema=FileEditPatch,
+                        temperature=0.1,
+                        max_output_tokens=6000
+                    )
+
+                    patch_result = safe_json_model(
+                        FileEditPatch,
+                        patch_response.text,
+                        f"compact edit operations for {target.path}"
+                    )
+
+                    updated_content = apply_exact_edit_operations(
+                        original_content,
+                        patch_result.operations,
+                        target.path
+                    )
 
                 updated_files.append(
                     ProjectFile(
                         path=target.path,
-                        content=edited.content
+                        content=updated_content
                     )
                 )
 
@@ -1730,7 +1833,7 @@ async def health():
     return {
         "status": "online",
         "application": "NEXORA AI BUILDER",
-        "version": "4.0.1",
+        "version": "4.1.0",
         "ai_engine": "Gemini",
         "ai_configured": bool(
             os.getenv("GEMINI_API_KEY")
@@ -1760,12 +1863,14 @@ async def info():
 
     return {
         "name": "NEXORA AI BUILDER",
-        "version": "4.0.1",
+        "version": "4.1.0",
         "features": [
             "AI application planning",
             "Staged file-by-file project generation",
             "Screenshot-to-website generation",
             "Staged AI editing agent",
+            "Compact exact-patch fallback for oversized file edits",
+            "Automatic fallback when full-file edits reach output limits",
             "Large multi-file project generation",
             "Separate generation and publishing limits",
             "Python cloud execution",
@@ -1777,3 +1882,4 @@ async def info():
             "Automatic Cloudflare Pages URL normalization"
         ]
     }
+    
